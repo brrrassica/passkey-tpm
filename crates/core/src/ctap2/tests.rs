@@ -5,8 +5,8 @@ use passkey_tpm_wire::credid::KeyBlobs;
 use proptest::prelude::*;
 
 use super::common::{
-    get, get_text, int, sha256, status, text, AAGUID, MAX_CREDENTIAL_COUNT_IN_LIST,
-    MAX_MSG_SIZE, MAX_UV_RETRIES,
+    get, get_text, int, sha256, status, text, AAGUID, MAX_CREDENTIAL_COUNT_IN_LIST, MAX_MSG_SIZE,
+    MAX_UV_RETRIES,
 };
 use super::{Authenticator, Command, Step, UserInfo, UvOutcome};
 use crate::evidence::UvEvidence;
@@ -588,7 +588,12 @@ fn get_info_advertisement_matches_implemented_features() {
 
     // A missing finger keeps `uv` present and turns it false; a missing PIN does the same for
     // `clientPin`. Both mean "capable, not configured" (CTAP 2.1 §6.4), not "unsupported".
-    let no_reader = body(&done(a.prepare(ALICE, NO_READER, &[Command::GetInfo.code()], 1_000)));
+    let no_reader = body(&done(a.prepare(
+        ALICE,
+        NO_READER,
+        &[Command::GetInfo.code()],
+        1_000,
+    )));
     let opts = get(&no_reader, 4).unwrap();
     assert_eq!(get_text(opts, "uv"), Some(&Value::Bool(false)));
     assert_eq!(get_text(opts, "clientPin"), Some(&Value::Bool(false)));
@@ -1341,7 +1346,10 @@ fn a_failed_reset_keeps_the_lockout_accounting() {
     let step = prep(&mut a, ALICE, &[Command::Reset.code()]);
     assert_eq!(touch(&mut a, ALICE, step), vec![status::OTHER]);
     assert!(a.tpm_mut().resets.is_empty(), "reset never happened");
-    assert!(a.users.contains_key(&ALICE.0), "state kept for a failed reset");
+    assert!(
+        a.users.contains_key(&ALICE.0),
+        "state kept for a failed reset"
+    );
 
     // A reset that succeeds still clears the state.
     a.tpm_mut().reset_error = None;
@@ -1604,7 +1612,8 @@ fn non_boolean_uv_option_is_cbor_unexpected_type() {
         assert_eq!(
             done(prep(&mut a, ALICE, &request)),
             vec![status::CBOR_UNEXPECTED_TYPE],
-            "command {:#04x}", command.code()
+            "command {:#04x}",
+            command.code()
         );
     }
 }
@@ -1935,7 +1944,10 @@ fn a_transient_error_does_not_destroy_the_next_assertion_batch() {
     // The account delivered by getAssertion isn't in `remaining`, but the failed
     // pick must be back in front; exhaustion after one retry proves both were counted.
     assert!(got == Value::Bytes(first.clone()) || got == Value::Bytes(second.clone()));
-    assert!(got != delivered, "not the already-delivered first assertion");
+    assert!(
+        got != delivered,
+        "not the already-delivered first assertion"
+    );
     assert_eq!(
         done(prep(&mut a, ALICE, &[Command::GetNextAssertion.code()])),
         vec![status::NOT_ALLOWED],
@@ -1968,11 +1980,7 @@ fn a_transient_error_does_not_abort_credential_enumeration() {
         int(1),
         Value::Bytes(sha256(&[RP.as_bytes()]).to_vec()),
     )]);
-    let begin = body(&done(prep(
-        &mut a,
-        ALICE,
-        &cm(&p, &token, 4, Some(scope)),
-    )));
+    let begin = body(&done(prep(&mut a, ALICE, &cm(&p, &token, 4, Some(scope)))));
     assert_eq!(get(&begin, 9), Some(&Value::Uint(2)), "total");
 
     a.tpm_mut().open_error = Some(TpmError::Unavailable);
@@ -2369,7 +2377,11 @@ fn make_credential_hmac_secret_false_or_absent_omits_the_extension() {
     }
 
     // An absent extension means "no hmac-secret key", so no output is returned either.
-    let step = prep(&mut a, ALICE, &req(Command::MakeCredential, mc_params(vec![])));
+    let step = prep(
+        &mut a,
+        ALICE,
+        &req(Command::MakeCredential, mc_params(vec![])),
+    );
     let resp = body(&touch(&mut a, ALICE, step));
     assert!(credential_extensions(&resp).is_none());
 
@@ -2556,7 +2568,11 @@ fn hmac_secret_applies_only_to_the_first_assertion() {
     assert_eq!(auth_data[32] & 0x80, 0x80, "first assertion has extensions");
 
     // CTAP 2.1 §6.3: the remaining assertions reuse the verification but carry no hmac-secret.
-    let next = body(&done(prep(&mut a, ALICE, &[Command::GetNextAssertion.code()])));
+    let next = body(&done(prep(
+        &mut a,
+        ALICE,
+        &[Command::GetNextAssertion.code()],
+    )));
     let auth_data = get(&next, 2).and_then(Value::as_bytes).unwrap();
     assert_eq!(auth_data[32] & 0x80, 0, "no ED flag on getNextAssertion");
     assert_eq!(
@@ -2839,4 +2855,14 @@ proptest! {
         r.extend(cbor::encode(&Value::Map(vec![(int(1), Value::Uint(u64::from(sub))), (int(4), Value::Bytes(junk))])));
         let _ = a.prepare(ALICE, ENROLLED, &r, 0);
     }
+}
+
+#[test]
+fn gesture_prompts_round_trip_and_never_match_a_relying_party() {
+    use super::Gesture;
+    for g in [Gesture::Reset, Gesture::Selection] {
+        assert_eq!(Gesture::from_prompt(g.prompt()), Some(g));
+    }
+    // A relying party ID is a domain: it can't contain a space.
+    assert_eq!(Gesture::from_prompt("example.com"), None);
 }

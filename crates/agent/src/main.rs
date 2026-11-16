@@ -6,17 +6,21 @@
 //!
 //! For users without an enrolled fingerprint the broker asks this agent to confirm presence
 //! (`PresenceRequested`, AD-022); the agent shows an Allow/Deny notification and answers
-//! with `ConfirmPresence` on the same connection that made the `Ctap` call.
+//! with `ConfirmPresence` on the same connection that made the `Ctap` call. A click on the
+//! notification allows (except for reset), and the question closes when its request ends.
 #![allow(clippy::print_stderr, clippy::print_stdout)]
 
 mod prompt;
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use passkey_tpm_agent::{Effect, Hid};
+use passkey_tpm_core::ctap2::Gesture;
 use passkey_tpm_transport_uhid::{
     fido_device_params, DeviceParams, UhidDevice, UhidEvent, UhidWriter,
 };
@@ -85,11 +89,14 @@ async fn cancel(bus: &Connection) -> zbus::Result<()> {
 
 /// A notification for the notification thread.
 enum Note {
+    /// A prompting request started, with nothing to show (`Terminal` backend): presence
+    /// questions for it may follow.
+    Begin,
     /// "Touch the fingerprint reader" for this relying party.
     Fingerprint(String),
     /// Ask to allow request `id` for this relying party (no fingerprint enrolled).
     Presence { id: u64, rp: String },
-    /// The request behind the last fingerprint prompt ended.
+    /// The request behind the last prompt ended.
     Close,
 }
 
@@ -107,6 +114,73 @@ fn has_fingerprint(bus: &Connection, runtime: &tokio::runtime::Handle) -> bool {
     })
 }
 
+/// Action key of the Allow button.
+const ALLOW: &str = "allow";
+/// Action key of a click on the notification itself. Servers that draw no action buttons
+/// (dunst, some panels) still send it.
+const CLICK: &str = "default";
+
+/// A presence question on screen, until its request ends.
+struct OpenPresence {
+    /// The notification server's id, for closing the question when its request ends.
+    notification: u32,
+    /// Set once the request ended, so the answer is no longer sent to the broker.
+    retired: Arc<AtomicBool>,
+}
+
+/// The presence question for `prompt`: a relying party or a [`Gesture`] prompt.
+fn presence_note(prompt: &str) -> notify_rust::Notification {
+    let mut n = notify_rust::Notification::new();
+    n.appname("passkey-tpm")
+        .icon("fingerprint")
+        .timeout(notify_rust::Timeout::Milliseconds(30_000));
+    match Gesture::from_prompt(prompt) {
+        // Clients ask every attached key at the start of each ceremony; answering picks
+        // passkey-tpm over other passkeys (a password manager, a phone), so say so.
+        Some(Gesture::Selection) => {
+            n.summary("Use passkey-tpm for this sign-in?")
+                .body(
+                    "Click to use the passkey stored on this computer. \
+                     Ignore this to use another passkey, such as Google Password Manager.",
+                )
+                .action(CLICK, "Use passkey-tpm")
+                .action(ALLOW, "Use passkey-tpm")
+                .action("deny", "Ignore");
+        }
+        // Destructive: only the explicit button, never a stray click.
+        Some(Gesture::Reset) => {
+            n.summary("Reset passkey-tpm?")
+                .body("This deletes every passkey passkey-tpm stores for you. It can't be undone.")
+                .action(ALLOW, "Reset")
+                .action("deny", "Cancel");
+        }
+        None => {
+            n.summary("Allow passkey-tpm?")
+                .body(&format!(
+                    "{prompt} wants to use your passkey. Click to allow."
+                ))
+                .action(CLICK, "Allow")
+                .action(ALLOW, "Allow")
+                .action("deny", "Deny");
+        }
+    }
+    n
+}
+
+/// Asks the notification server to take `id` off the screen (XDG CloseNotification).
+async fn close_notification(session: &Connection, id: u32) -> zbus::Result<()> {
+    session
+        .call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.freedesktop.Notifications"),
+            "CloseNotification",
+            &(id,),
+        )
+        .await
+        .map(|_| ())
+}
+
 /// Shows notifications in order on one thread, so a presence question replaces the
 /// fingerprint prompt shown just before it for the same request. Presence answers are sent
 /// to the broker through `bus` on `runtime`.
@@ -116,31 +190,57 @@ fn has_fingerprint(bus: &Connection, runtime: &tokio::runtime::Handle) -> bool {
 fn notifier(bus: Connection, runtime: tokio::runtime::Handle) -> std_mpsc::Sender<Note> {
     let (tx, rx) = std_mpsc::channel::<Note>();
     std::thread::spawn(move || {
+        let session = match runtime.block_on(zbus::Connection::session()) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                eprintln!("cannot reach the session bus, stale questions stay on screen: {e}");
+                None
+            }
+        };
         let mut last: Option<notify_rust::NotificationHandle> = None;
+        // A prompted request is in flight: `Begin`/`Fingerprint` start one, `Close` ends it.
+        let mut active = false;
+        let mut presence: Option<OpenPresence> = None;
         for note in rx {
-            let mut n = notify_rust::Notification::new();
-            n.appname("passkey-tpm")
-                .icon("fingerprint")
-                .timeout(notify_rust::Timeout::Milliseconds(30_000));
             match note {
+                Note::Begin => active = true,
                 Note::Fingerprint(rp) => {
+                    active = true;
                     if !has_fingerprint(&bus, &runtime) {
                         continue;
                     }
+                    let mut n = notify_rust::Notification::new();
+                    n.appname("passkey-tpm")
+                        .icon("fingerprint")
+                        .timeout(notify_rust::Timeout::Milliseconds(30_000));
                     n.summary("Touch the fingerprint reader")
                         .body(&format!("to continue with {rp}"));
                     last = n.show().ok();
                 }
                 Note::Close => {
+                    active = false;
                     if let Some(handle) = last.take() {
                         handle.close();
                     }
+                    // The broker stopped waiting (answered, cancelled by the client or
+                    // timed out): a question still on screen could only fail.
+                    if let Some(open) = presence.take() {
+                        open.retired.store(true, Ordering::SeqCst);
+                        if let Some(session) = &session {
+                            if let Err(e) =
+                                runtime.block_on(close_notification(session, open.notification))
+                            {
+                                eprintln!("cannot close the presence question: {e}");
+                            }
+                        }
+                    }
                 }
                 Note::Presence { id, rp } => {
-                    n.summary("Allow passkey-tpm?")
-                        .body(&format!("{rp} wants to use your passkey."))
-                        .action("allow", "Allow")
-                        .action("deny", "Deny");
+                    // The signal raced the end of its request: nothing left to answer.
+                    if !active {
+                        continue;
+                    }
+                    let mut n = presence_note(&rp);
                     if let Some(previous) = last.take() {
                         n.id(previous.id());
                     }
@@ -151,13 +251,23 @@ fn notifier(bus: Connection, runtime: tokio::runtime::Handle) -> std_mpsc::Sende
                             continue;
                         }
                     };
+                    let retired = Arc::new(AtomicBool::new(false));
+                    presence = Some(OpenPresence {
+                        notification: handle.id(),
+                        retired: Arc::clone(&retired),
+                    });
                     let bus = bus.clone();
                     let runtime = runtime.clone();
-                    // Wait on its own thread so later prompts aren't held up.
+                    // Wait on its own thread so later prompts aren't held up. The Allow
+                    // button or (where offered) a click on the notification allows;
+                    // Deny, dismissing or expiry denies.
                     std::thread::spawn(move || {
                         handle.wait_for_action(|action| {
-                            let allow = action == "allow";
+                            let allow = action == ALLOW || action == CLICK;
                             runtime.spawn(async move {
+                                if retired.load(Ordering::SeqCst) {
+                                    return;
+                                }
                                 if let Err(e) = confirm_presence(&bus, id, allow).await {
                                     eprintln!("ConfirmPresence failed: {e}");
                                 }
@@ -320,6 +430,8 @@ fn prompt_user(backend: prompt::Backend, rp: String, notes: &std_mpsc::Sender<No
     }
     match backend {
         prompt::Backend::Terminal => {
+            // No banner to show, but presence questions for this request may follow.
+            let _ = notes.send(Note::Begin);
             eprintln!("Touch the fingerprint reader to continue with {rp}");
         }
         prompt::Backend::Notification => {
