@@ -93,3 +93,23 @@ fn failed_provisioning_undefines_what_it_created() {
         "the index we didn't create stays"
     );
 }
+
+/// #8: removal is idempotent and best-effort. After a partial reset (PIN gate already
+/// undefined), a retry removes the remaining gates instead of failing on the first one.
+#[test]
+fn remove_succeeds_after_a_partial_reset() {
+    let tpm = Swtpm::start();
+    let mut ctx = tpm.context();
+    let srk = srk::ensure(&mut ctx).expect("SRK");
+    let idx = indexes(50);
+    let store = gates::provision(&mut ctx, &srk, idx).expect("provision");
+    // Simulate the interrupted first attempt: only the PIN gate was undefined.
+    nvgate::undefine(&mut ctx, store.pin_nv_index).expect("undefine PIN gate");
+    gates::remove(&mut ctx, &store).expect("remove tolerates the missing PIN gate");
+    assert!(!defined(&mut ctx, idx.pin));
+    assert!(!defined(&mut ctx, idx.uv));
+    assert!(!defined(&mut ctx, idx.up));
+
+    // Removing again is a no-op, not an error on the already-gone indexes.
+    gates::remove(&mut ctx, &store).expect("remove is idempotent");
+}

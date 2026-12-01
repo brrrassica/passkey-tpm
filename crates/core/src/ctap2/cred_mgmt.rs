@@ -248,7 +248,19 @@ impl<T: TpmOps> Authenticator<T> {
             return Err(status::NOT_ALLOWED);
         }
         let e = entries.remove(0);
-        let response = self.credential_entry(uid, &rp_id_hash, &e, None)?;
+        // A transient TPM failure must not terminate the enumeration: put the popped
+        // entry back so the platform can retry the same GetNext without losing entries.
+        let response = match self.credential_entry(uid, &rp_id_hash, &e, None) {
+            Ok(response) => response,
+            Err(status) => {
+                entries.insert(0, e);
+                self.user(uid).cred_mgmt = Some(CredMgmtCursor::Credentials {
+                    rp_id_hash,
+                    entries,
+                });
+                return Err(status);
+            }
+        };
         if !entries.is_empty() {
             self.user(uid).cred_mgmt = Some(CredMgmtCursor::Credentials {
                 rp_id_hash,

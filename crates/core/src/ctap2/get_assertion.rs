@@ -212,7 +212,9 @@ impl<T: TpmOps> Authenticator<T> {
         // The user was verified for this getAssertion; the same verification covers the
         // remaining accounts (CTAP 2.1 §6.3), still through the UV gate.
         let ev = UvEvidence::from_token(uid.0);
-        let response = self.assertion(
+        // A transient TPM failure must not destroy the cursor: put the popped credential
+        // back so the platform can retry without restarting the whole getAssertion.
+        let response = match self.assertion(
             uid,
             &next.rp_id_hash,
             &next.client_data_hash,
@@ -220,7 +222,14 @@ impl<T: TpmOps> Authenticator<T> {
             &ev,
             None,
             None,
-        )?;
+        ) {
+            Ok(response) => response,
+            Err(e) => {
+                next.remaining.insert(0, found);
+                self.user(uid).next_assertion = Some(next);
+                return Err(e);
+            }
+        };
         if !next.remaining.is_empty() {
             self.user(uid).next_assertion = Some(next);
         }

@@ -102,11 +102,30 @@ pub fn gate(store: &GateStore, gate: KeyGate) -> &Gate {
 
 /// Removes all of a user's gates (account removal, tests).
 ///
+/// Best-effort per index and idempotent: an index that is already gone is skipped, and a
+/// failed `undefine` does not stop the other gates from being attempted, so a reset that
+/// failed part-way can be completed by a retry instead of stranding the remaining NV
+/// indexes.
+///
 /// # Errors
-/// TPM errors.
+/// TPM errors, or [`Error::Corrupt`] if a gate could not be removed and is still defined.
 pub fn remove(ctx: &mut Context, store: &GateStore) -> Result<()> {
+    let mut first_err = None;
     for index in [store.pin_nv_index, store.uv.nv_index, store.up.nv_index] {
-        nvgate::undefine(ctx, index)?;
+        if nvgate::exists(ctx, index)? {
+            if let Err(e) = nvgate::undefine(ctx, index) {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    if let Some(e) = first_err {
+        // A reported failure may still have removed the index; fail closed only if a gate
+        // actually remains defined.
+        for index in [store.pin_nv_index, store.uv.nv_index, store.up.nv_index] {
+            if nvgate::exists(ctx, index)? {
+                return Err(e);
+            }
+        }
     }
     Ok(())
 }
