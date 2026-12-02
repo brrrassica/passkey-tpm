@@ -3,9 +3,10 @@ mod support;
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use passkey_tpm_core::ctap2::{status, Authenticator, Command, Step, UserInfo};
-use passkey_tpm_core::tpm_iface::{CredProtect, GateKind, RpIdHash, TpmOps, Uid};
-use passkey_tpm_tpm::adapter::TpmBackend;
-use passkey_tpm_tpm::nvgate;
+use passkey_tpm_core::tpm_iface::{CredProtect, GateKind, RpIdHash, TpmError, TpmOps, Uid};
+use passkey_tpm_tpm::adapter::{TpmBackend, GATES_FILE};
+use passkey_tpm_tpm::{health, nvgate};
+use passkey_tpm_wire::gatestore::GateStore;
 use support::swtpm::Swtpm;
 use tss_esapi::constants::CapabilityType;
 use tss_esapi::structures::CapabilityData;
@@ -184,6 +185,65 @@ fn revoked_credentials_stop_opening_and_survive_restart() {
         backend.open_credential_id(alice, &RP, &gone).expect("open"),
         None,
         "persisted"
+    );
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+/// A firmware TPM is replaced with the CPU. State created on the old TPM can't be used, is
+/// reported, and authenticatorReset clears it without touching the NV indexes the new TPM
+/// has since given another user.
+#[test]
+fn state_from_a_replaced_tpm_is_reported_and_reset() {
+    const PIN: [u8; 16] = [7; 16];
+    let dir = state_dir("replaced");
+    let alice = Uid(1000);
+    let bob = Uid(1001);
+    {
+        let old_tpm = Swtpm::start();
+        let mut backend = TpmBackend::new(old_tpm.context(), dir.clone());
+        backend
+            .change_pin(alice, None, &PIN)
+            .expect("setPIN on the old TPM");
+    }
+    let tpm = Swtpm::start();
+    let mut backend = TpmBackend::new(tpm.context(), dir.clone());
+    backend.change_pin(bob, None, &PIN).expect("bob's setPIN");
+    let bob_indexes = our_nv_indexes(&mut tpm.context());
+    let alice_store = GateStore::decode(
+        &std::fs::read(dir.join("1000").join(GATES_FILE)).expect("alice's state"),
+    )
+    .expect("decode");
+    assert!(
+        bob_indexes.contains(&alice_store.pin_nv_index),
+        "bob was given the indexes alice's stale state lists"
+    );
+
+    assert_eq!(
+        health::stale_users(&mut tpm.context(), &dir).expect("stale users"),
+        vec![1000]
+    );
+    assert_eq!(backend.change_pin(alice, None, &PIN), Err(TpmError::Reset));
+
+    backend
+        .reset_user(alice)
+        .expect("authenticatorReset of stale state");
+    assert!(!dir.join("1000").exists());
+    assert_eq!(
+        our_nv_indexes(&mut tpm.context()),
+        bob_indexes,
+        "bob's gates untouched"
+    );
+    backend
+        .verify_pin(bob, &PIN)
+        .expect("bob's PIN still verifies");
+
+    backend
+        .change_pin(alice, None, &PIN)
+        .expect("alice's setPIN after the reset");
+    backend.verify_pin(alice, &PIN).expect("alice's new PIN");
+    assert_eq!(
+        health::stale_users(&mut tpm.context(), &dir).expect("stale users"),
+        Vec::<u32>::new()
     );
     std::fs::remove_dir_all(dir).expect("cleanup");
 }

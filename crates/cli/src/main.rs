@@ -12,10 +12,11 @@
 
 mod info;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 
+use passkey_tpm_tpm::adapter::GATES_FILE;
 use passkey_tpm_tpm::{gates, health, nvgate, srk};
 use passkey_tpm_wire::gatestore::GateStore;
 use tss_esapi::tcti_ldr::TctiNameConf;
@@ -63,6 +64,12 @@ fn tpm_status() -> Result<(), String> {
     for index in used {
         println!("  {index:#010x}");
     }
+    // Readable by root only (the broker's StateDirectory); skipped otherwise.
+    if let Ok(stale) = health::stale_users(&mut ctx, Path::new(STATE_DIR)) {
+        for uid in stale {
+            println!("{}", stale_user_warning(uid));
+        }
+    }
     let da = health::da_status(&mut ctx).map_err(|e| e.to_string())?;
     println!(
         "dictionary-attack: {} of {} failures, recovery {} s, in lockout: {}",
@@ -78,6 +85,18 @@ fn tpm_status() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// The broker's default state directory (systemd `StateDirectory=passkey-tpm`).
+const STATE_DIR: &str = "/var/lib/passkey-tpm";
+
+/// What `tpm status` says about a user whose state was created under another TPM.
+fn stale_user_warning(uid: u32) -> String {
+    format!(
+        "WARNING: user {uid}'s passkeys and PIN were created on a TPM that was cleared or \
+         replaced (a firmware TPM is replaced with the CPU) and can't be used any more. \
+         Reset the security key in the browser, or run `passkey-tpm user remove --uid {uid}`."
+    )
 }
 
 /// NV indexes defined in passkey-tpm's allocation range.
@@ -146,7 +165,7 @@ fn refuse_while_broker_runs(running: Result<bool, String>, force: bool) -> Resul
 fn user_remove(args: &[String]) -> Result<(), String> {
     let mut uid = None;
     let mut force = false;
-    let mut state_dir = PathBuf::from("/var/lib/passkey-tpm");
+    let mut state_dir = PathBuf::from(STATE_DIR);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -168,18 +187,35 @@ fn user_remove(args: &[String]) -> Result<(), String> {
         system_broker_running()
     };
     refuse_while_broker_runs(running, force)?;
+    let message = remove_user(&mut context()?, &state_dir, uid)?;
+    println!("{message}");
+    Ok(())
+}
+
+/// Removes `uid`'s gates from the TPM and their state from `state_dir`; returns what was
+/// removed. State from a TPM that was cleared or replaced only has its files removed: its
+/// gates went with that TPM, and the indexes it lists may since belong to another user.
+fn remove_user(ctx: &mut Context, state_dir: &Path, uid: u32) -> Result<String, String> {
     let dir = state_dir.join(uid.to_string());
-    let bytes = std::fs::read(dir.join("gates.v1"))
+    let bytes = std::fs::read(dir.join(GATES_FILE))
         .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     let store = GateStore::decode(&bytes).map_err(|e| format!("corrupt gates.v1: {e:?}"))?;
-    let mut ctx = context()?;
-    gates::remove(&mut ctx, &store).map_err(|e| format!("cannot remove gates: {e}"))?;
+    let here =
+        health::created_here(ctx, &store).map_err(|e| format!("cannot check the SRK: {e}"))?;
+    if here {
+        gates::remove(ctx, &store).map_err(|e| format!("cannot remove gates: {e}"))?;
+    }
     std::fs::remove_dir_all(&dir).map_err(|e| format!("cannot remove {}: {e}", dir.display()))?;
-    println!(
-        "removed user {uid}: gates {:#x}, {:#x}, {:#x}",
-        store.pin_nv_index, store.uv.nv_index, store.up.nv_index
-    );
-    Ok(())
+    Ok(if here {
+        format!(
+            "removed user {uid}: gates {:#x}, {:#x}, {:#x}",
+            store.pin_nv_index, store.uv.nv_index, store.up.nv_index
+        )
+    } else {
+        format!(
+            "removed user {uid}: state from a TPM that was cleared or replaced, its gates went with it"
+        )
+    })
 }
 
 fn main() -> ExitCode {
@@ -215,7 +251,7 @@ fn main() -> ExitCode {
 mod tests {
     use passkey_tpm_testkit::bus::PrivateBus;
 
-    use super::{broker_running, refuse_while_broker_runs, BROKER_BUS_NAME};
+    use super::{broker_running, refuse_while_broker_runs, remove_user, BROKER_BUS_NAME};
 
     #[test]
     fn bus_name_matches_the_broker() {
@@ -258,5 +294,38 @@ mod tests {
             "unknown counts as running"
         );
         assert_eq!(refuse_while_broker_runs(Err("no bus".into()), true), Ok(()));
+    }
+
+    /// `user remove` of state from a replaced TPM removes the files only: the indexes that
+    /// state lists belong to another user on the new TPM.
+    #[test]
+    fn user_remove_leaves_a_replaced_tpm_alone() {
+        use passkey_tpm_core::tpm_iface::{TpmOps, Uid};
+        use passkey_tpm_testkit::swtpm::Swtpm;
+        use passkey_tpm_tpm::adapter::TpmBackend;
+
+        const PIN: [u8; 16] = [7; 16];
+        let dir =
+            std::env::temp_dir().join(format!("passkey-tpm-cli-remove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        {
+            let old_tpm = Swtpm::start();
+            TpmBackend::new(old_tpm.context(), dir.clone())
+                .change_pin(Uid(1000), None, &PIN)
+                .expect("alice's setPIN on the old TPM");
+        }
+        let tpm = Swtpm::start();
+        let mut bob = TpmBackend::new(tpm.context(), dir.clone());
+        bob.change_pin(Uid(1001), None, &PIN).expect("bob's setPIN");
+
+        let message = remove_user(&mut tpm.context(), &dir, 1000).expect("remove alice");
+        assert!(message.contains("cleared or replaced"), "{message}");
+        assert!(!dir.join("1000").exists());
+        bob.verify_pin(Uid(1001), &PIN)
+            .expect("bob's gates untouched");
+
+        let message = remove_user(&mut tpm.context(), &dir, 1001).expect("remove bob");
+        assert!(message.contains("gates"), "{message}");
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 }

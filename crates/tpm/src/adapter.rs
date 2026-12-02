@@ -20,7 +20,8 @@ use crate::sign::UserGates;
 use crate::srk::Srk;
 use crate::{credential, credtag, fsutil, gates, nvgate, pin, sign, srk};
 
-const GATES_FILE: &str = "gates.v1";
+/// A user's persisted gate state, in their directory under the state directory.
+pub const GATES_FILE: &str = "gates.v1";
 const PIN_RETRIES_FILE: &str = "pin_retries";
 const RESIDENT_FILE: &str = "resident.v1";
 /// Revoked credential-ID tags, 16 bytes each.
@@ -525,8 +526,15 @@ impl TpmOps for TpmBackend {
 
     fn reset_user(&mut self, uid: Uid) -> std::result::Result<(), TpmError> {
         let dir = self.user_dir(uid);
-        let result =
-            self.with_existing_user(uid, Ok(()), |ctx, _, user| gates::remove(ctx, &user.store));
+        let result = match self.load(uid) {
+            Ok(true) => self.with_user(uid, |ctx, _, user| gates::remove(ctx, &user.store)),
+            Ok(false) => Ok(()),
+            // State from a TPM that was cleared or replaced (`health::created_here`): its
+            // gates went with that TPM, and the NV indexes it lists may belong to another
+            // user now. Only the files are left to remove.
+            Err(Error::SrkMismatch) => Ok(()),
+            Err(e) => Err(e.to_tpm_error()),
+        };
         self.users.remove(&uid.0);
         result?;
         match std::fs::remove_dir_all(&dir) {

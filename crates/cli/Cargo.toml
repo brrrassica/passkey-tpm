@@ -22,6 +22,7 @@ zbus.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
+passkey-tpm-core.workspace = true
 passkey-tpm-testkit.workspace = true
 passkey-tpm-uvd.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "time"] }
