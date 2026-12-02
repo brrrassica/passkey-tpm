@@ -38,7 +38,9 @@ fn sessions_are_always_flushed() {
                 if i % 2 == 0 {
                     Ok(())
                 } else {
-                    Err(passkey_tpm_tpm::Error::Corrupt("simulated failure"))
+                    Err(passkey_tpm_tpm::Error::Corrupt {
+                        what: "simulated failure",
+                    })
                 }
             });
         assert_eq!(r.is_ok(), i % 2 == 0);

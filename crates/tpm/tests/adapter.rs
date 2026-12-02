@@ -222,7 +222,12 @@ fn state_from_a_replaced_tpm_is_reported_and_reset() {
         health::stale_users(&mut tpm.context(), &dir).expect("stale users"),
         vec![1000]
     );
-    assert_eq!(backend.change_pin(alice, None, &PIN), Err(TpmError::Reset));
+    let (result, logs) = captured_logs(|| backend.change_pin(alice, None, &PIN));
+    assert_eq!(result, Err(TpmError::Reset));
+    assert!(
+        logs.contains("WARN") && logs.contains("storage root key changed"),
+        "the cause is logged before it becomes a CTAP status: {logs}"
+    );
 
     backend
         .reset_user(alice)
@@ -246,4 +251,32 @@ fn state_from_a_replaced_tpm_is_reported_and_reset() {
         Vec::<u32>::new()
     );
     std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+/// Runs `f` with a thread-local subscriber and returns its result and the events it logged.
+fn captured_logs<T>(f: impl FnOnce() -> T) -> (T, String) {
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("buffer").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let buffer = Buffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let result = tracing::subscriber::with_default(subscriber, f);
+    let logs = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf-8");
+    (result, logs)
 }

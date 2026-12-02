@@ -16,4 +16,4 @@ pub mod session;
 pub mod sign;
 pub mod srk;
 
-pub use error::{Error, Result};
+pub use error::{tpm_error, Error, Result};

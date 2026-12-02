@@ -105,9 +105,9 @@ pub fn name(ctx: &mut Context, index: u32, lockout: Lockout) -> Result<Vec<u8>> 
     let nv = handle(ctx, index)?;
     let (public_area, name) = ctx.nv_read_public(nv)?;
     if public_area != public(index, lockout)? {
-        return Err(Error::Corrupt(
-            "gate NV index has an unexpected public area",
-        ));
+        return Err(Error::Corrupt {
+            what: "gate NV index has an unexpected public area",
+        });
     }
     Ok(name.value().to_vec())
 }
@@ -156,7 +156,9 @@ pub fn check(ctx: &mut Context, srk: &Srk, index: u32, auth: &[u8; 32]) -> Resul
             SymmetricDefinition::AES_128_CFB,
             HashingAlgorithm::Sha256,
         )?
-        .ok_or(Error::Corrupt("TPM returned no session"))?;
+        .ok_or(Error::Corrupt {
+            what: "TPM returned no session",
+        })?;
     let result = PolicySession::try_from(trial)
         .map_err(Error::from)
         .and_then(|policy| satisfy(ctx, srk, policy, index, auth, &[]));
@@ -204,7 +206,9 @@ pub fn redefine(
     };
     let after = define(ctx, srk, index, lockout, new)?;
     if before.is_some_and(|b| b != after) {
-        return Err(Error::Corrupt("gate Name changed on redefinition"));
+        return Err(Error::Corrupt {
+            what: "gate Name changed on redefinition",
+        });
     }
     Ok(after)
 }
@@ -217,7 +221,9 @@ pub fn exists(ctx: &mut Context, index: u32) -> Result<bool> {
     let (data, _) =
         ctx.execute_without_session(|ctx| ctx.get_capability(CapabilityType::Handles, index, 1))?;
     let CapabilityData::Handles(list) = data else {
-        return Err(Error::Corrupt("handle list"));
+        return Err(Error::Corrupt {
+            what: "handle list",
+        });
     };
     Ok(list.iter().next().is_some_and(|h| u32::from(*h) == index))
 }

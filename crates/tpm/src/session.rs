@@ -31,7 +31,9 @@ fn start(
             SymmetricDefinition::AES_128_CFB,
             HashingAlgorithm::Sha256,
         )?
-        .ok_or(Error::Corrupt("TPM returned no session"))?;
+        .ok_or(Error::Corrupt {
+            what: "TPM returned no session",
+        })?;
     if encrypt {
         let (attributes, mask) = SessionAttributesBuilder::new()
             .with_decrypt(true)

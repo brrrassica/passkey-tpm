@@ -30,9 +30,12 @@ pub fn to_blobs(public: &Public, private: &Private) -> Result<KeyBlobs> {
 /// # Errors
 /// [`Error::Corrupt`] if the blobs aren't valid TPM structures.
 pub fn from_blobs(blobs: &KeyBlobs) -> Result<(Public, Private)> {
-    let public = Public::unmarshall(&blobs.public).map_err(|_| Error::Corrupt("public area"))?;
-    let private =
-        Private::try_from(blobs.private.clone()).map_err(|_| Error::Corrupt("private area"))?;
+    let public = Public::unmarshall(&blobs.public).map_err(|_| Error::Corrupt {
+        what: "public area",
+    })?;
+    let private = Private::try_from(blobs.private.clone()).map_err(|_| Error::Corrupt {
+        what: "private area",
+    })?;
     Ok((public, private))
 }
 

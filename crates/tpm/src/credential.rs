@@ -92,20 +92,22 @@ pub fn create(
     with_hmac: bool,
 ) -> Result<CredBlobs> {
     let sign_gates = policy::gates_for(protect, Purpose::Sign);
-    let sign_policy = policy::key_policy(names, rp, sign_gates)
-        .map_err(|_| Error::Corrupt("credential policy"))?;
+    let sign_policy = policy::key_policy(names, rp, sign_gates).map_err(|_| Error::Corrupt {
+        what: "credential policy",
+    })?;
     let key = create_object(ctx, srk, credential_template(sign_policy)?)?;
 
     let hmac = if with_hmac {
         let mut keys = Vec::with_capacity(2);
         for purpose in [Purpose::HmacWithUv, Purpose::HmacWithoutUv] {
             let gates = policy::gates_for(protect, purpose);
-            let p = policy::key_policy(names, rp, gates)
-                .map_err(|_| Error::Corrupt("hmac-secret policy"))?;
+            let p = policy::key_policy(names, rp, gates).map_err(|_| Error::Corrupt {
+                what: "hmac-secret policy",
+            })?;
             keys.push(create_object(ctx, srk, hmac_template(p)?)?);
         }
-        let without_uv = keys.pop().ok_or(Error::Corrupt("hmac keys"))?;
-        let with_uv = keys.pop().ok_or(Error::Corrupt("hmac keys"))?;
+        let without_uv = keys.pop().ok_or(Error::Corrupt { what: "hmac keys" })?;
+        let with_uv = keys.pop().ok_or(Error::Corrupt { what: "hmac keys" })?;
         Some(HmacBlobs {
             with_uv,
             without_uv,
@@ -128,17 +130,19 @@ pub fn public_point(blobs: &CredBlobs) -> Result<([u8; 32], [u8; 32])> {
             let y = pad32(unique.y().value())?;
             Ok((x, y))
         }
-        _ => Err(Error::Corrupt("credential key is not ECC")),
+        _ => Err(Error::Corrupt {
+            what: "credential key is not ECC",
+        }),
     }
 }
 
 pub(crate) fn pad32(bytes: &[u8]) -> Result<[u8; 32]> {
     let mut out = [0u8; 32];
-    let start = 32usize
-        .checked_sub(bytes.len())
-        .ok_or(Error::Corrupt("coordinate longer than 32 bytes"))?;
+    let start = 32usize.checked_sub(bytes.len()).ok_or(Error::Corrupt {
+        what: "coordinate longer than 32 bytes",
+    })?;
     out.get_mut(start..)
-        .ok_or(Error::Corrupt("coordinate"))?
+        .ok_or(Error::Corrupt { what: "coordinate" })?
         .copy_from_slice(bytes);
     Ok(out)
 }

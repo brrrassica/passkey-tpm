@@ -144,7 +144,9 @@ pub fn sign(
     digest: &[u8; 32],
 ) -> Result<Vec<u8>> {
     if !sign_allowed(blobs.protect, kind) {
-        return Err(Error::Corrupt("gate not permitted for this credential"));
+        return Err(Error::Corrupt {
+            what: "gate not permitted for this credential",
+        });
     }
     let branch_gates = policy::gates_for(blobs.protect, Purpose::Sign);
     sign_with_branches(
@@ -176,12 +178,13 @@ pub fn hmac(
     salt: &[u8; 32],
 ) -> Result<[u8; 32]> {
     if !sign_allowed(blobs.protect, kind) {
-        return Err(Error::Corrupt("gate not permitted for this credential"));
+        return Err(Error::Corrupt {
+            what: "gate not permitted for this credential",
+        });
     }
-    let keys = blobs
-        .hmac
-        .as_ref()
-        .ok_or(Error::Corrupt("credential has no hmac-secret keys"))?;
+    let keys = blobs.hmac.as_ref().ok_or(Error::Corrupt {
+        what: "credential has no hmac-secret keys",
+    })?;
     let with_uv = hmac_uses_with_uv_key(kind);
     let (key_blobs, purpose) = if with_uv {
         (&keys.with_uv, Purpose::HmacWithUv)
@@ -210,11 +213,14 @@ pub fn hmac(
 
 fn to_der(signature: &Signature) -> Result<Vec<u8>> {
     let Signature::EcDsa(ecc) = signature else {
-        return Err(Error::Corrupt("TPM returned a non-ECDSA signature"));
+        return Err(Error::Corrupt {
+            what: "TPM returned a non-ECDSA signature",
+        });
     };
     let r = pad32(ecc.signature_r().value())?;
     let s = pad32(ecc.signature_s().value())?;
-    let sig =
-        p256::ecdsa::Signature::from_scalars(r, s).map_err(|_| Error::Corrupt("ECDSA scalars"))?;
+    let sig = p256::ecdsa::Signature::from_scalars(r, s).map_err(|_| Error::Corrupt {
+        what: "ECDSA scalars",
+    })?;
     Ok(sig.to_der().as_bytes().to_vec())
 }

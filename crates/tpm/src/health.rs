@@ -114,14 +114,18 @@ pub fn da_status(ctx: &mut Context) -> Result<DaStatus> {
         ctx.get_capability(CapabilityType::TpmProperties, TPM2_PT_PERMANENT, count)
     })?;
     let CapabilityData::TpmProperties(props) = data else {
-        return Err(Error::Corrupt("TPM properties"));
+        return Err(Error::Corrupt {
+            what: "TPM properties",
+        });
     };
     let get = |tag: u32| {
         props
             .iter()
             .find(|p| u32::from(p.property()) == tag)
             .map(|p| p.value())
-            .ok_or(Error::Corrupt("missing TPM property"))
+            .ok_or(Error::Corrupt {
+                what: "missing TPM property",
+            })
     };
     let permanent = get(TPM2_PT_PERMANENT)?;
     Ok(DaStatus {

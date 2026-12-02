@@ -19,8 +19,9 @@ use crate::srk::Srk;
 /// [`Error::Corrupt`] if the OS RNG fails.
 pub fn random32() -> Result<Zeroizing<[u8; 32]>> {
     let mut out = Zeroizing::new([0u8; 32]);
-    getrandom::fill(out.as_mut_slice())
-        .map_err(|_| Error::Corrupt("OS random number generator"))?;
+    getrandom::fill(out.as_mut_slice()).map_err(|_| Error::Corrupt {
+        what: "OS random number generator",
+    })?;
     Ok(out)
 }
 

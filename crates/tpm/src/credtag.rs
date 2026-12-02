@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 type HmacSha256 = Hmac<Sha256>;
 
 fn mac(key: &[u8; 32], rp: &RpIdHash, body: &[u8]) -> Result<HmacSha256> {
-    let mut m = HmacSha256::new_from_slice(key).map_err(|_| Error::Corrupt("MAC key"))?;
+    let mut m = HmacSha256::new_from_slice(key).map_err(|_| Error::Corrupt { what: "MAC key" })?;
     m.update(b"passkey-tpm/v1/credid");
     m.update(&rp.0);
     m.update(body);
@@ -26,15 +26,17 @@ fn mac(key: &[u8; 32], rp: &RpIdHash, body: &[u8]) -> Result<HmacSha256> {
 /// # Errors
 /// [`Error::Corrupt`] if the blobs don't fit in a credential ID.
 pub fn seal(key: &[u8; 32], rp: &RpIdHash, blobs: &CredBlobs) -> Result<Vec<u8>> {
-    let body = blobs
-        .encode()
-        .map_err(|_| Error::Corrupt("credential too large for an ID"))?;
+    let body = blobs.encode().map_err(|_| Error::Corrupt {
+        what: "credential too large for an ID",
+    })?;
     let full = mac(key, rp, &body)?.finalize().into_bytes();
     let tag: [u8; TAG_LEN] = full
         .get(..TAG_LEN)
         .and_then(|t| t.try_into().ok())
-        .ok_or(Error::Corrupt("MAC length"))?;
-    credid::join_id(&body, &tag).map_err(|_| Error::Corrupt("credential too large for an ID"))
+        .ok_or(Error::Corrupt { what: "MAC length" })?;
+    credid::join_id(&body, &tag).map_err(|_| Error::Corrupt {
+        what: "credential too large for an ID",
+    })
 }
 
 /// Returns the blobs if `id` carries a valid tag for this key and RP, else `None`.

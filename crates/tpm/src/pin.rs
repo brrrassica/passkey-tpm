@@ -27,12 +27,16 @@ pub const ARGON2_P: u32 = 1;
 /// # Errors
 /// [`Error::Corrupt`] if Argon2 fails (parameters are constant, so only on allocation failure).
 pub fn derive_auth(pin_hash: &[u8; 16], salt: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
-    let params = Params::new(ARGON2_M_KIB, ARGON2_T, ARGON2_P, Some(32))
-        .map_err(|_| Error::Corrupt("Argon2 parameters"))?;
+    let params =
+        Params::new(ARGON2_M_KIB, ARGON2_T, ARGON2_P, Some(32)).map_err(|_| Error::Corrupt {
+            what: "Argon2 parameters",
+        })?;
     let mut out = Zeroizing::new([0u8; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(pin_hash, salt, out.as_mut_slice())
-        .map_err(|_| Error::Corrupt("Argon2 derivation"))?;
+        .map_err(|_| Error::Corrupt {
+            what: "Argon2 derivation",
+        })?;
     Ok(out)
 }
 
@@ -78,10 +82,9 @@ pub fn begin_set(
     store: &GateStore,
     new_pin_hash: &[u8; 16],
 ) -> Result<GateStore> {
-    let bootstrap = store
-        .pin_bootstrap
-        .as_ref()
-        .ok_or(Error::Corrupt("PIN already set"))?;
+    let bootstrap = store.pin_bootstrap.as_ref().ok_or(Error::Corrupt {
+        what: "PIN already set",
+    })?;
     begin(ctx, srk, store, &bootstrap.0, new_pin_hash)
 }
 
@@ -100,7 +103,7 @@ pub fn begin_change(
     new_pin_hash: &[u8; 16],
 ) -> Result<GateStore> {
     if store.pin_bootstrap.is_some() {
-        return Err(Error::Corrupt("no PIN set"));
+        return Err(Error::Corrupt { what: "no PIN set" });
     }
     let old_auth = derive_auth(old_pin_hash, &store.pin_salt)?;
     begin(ctx, srk, store, &old_auth, new_pin_hash)
@@ -114,7 +117,9 @@ fn begin(
     new_pin_hash: &[u8; 16],
 ) -> Result<GateStore> {
     if store.pending_pin.is_some() {
-        return Err(Error::Corrupt("PIN change already pending"));
+        return Err(Error::Corrupt {
+            what: "PIN change already pending",
+        });
     }
     nvgate::check(ctx, srk, store.pin_nv_index, old_auth)?;
     let salt = *random32()?;
@@ -162,7 +167,7 @@ pub fn complete(ctx: &mut Context, srk: &Srk, store: &GateStore) -> Result<GateS
 /// [`Error::Corrupt`] if no PIN is set; TPM authorisation errors for a wrong PIN.
 pub fn verify(ctx: &mut Context, srk: &Srk, store: &GateStore, pin_hash: &[u8; 16]) -> Result<()> {
     if store.pin_bootstrap.is_some() {
-        return Err(Error::Corrupt("no PIN set"));
+        return Err(Error::Corrupt { what: "no PIN set" });
     }
     let auth = derive_auth(pin_hash, &store.pin_salt)?;
     nvgate::check(ctx, srk, store.pin_nv_index, &auth)

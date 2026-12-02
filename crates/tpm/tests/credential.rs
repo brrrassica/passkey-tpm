@@ -73,7 +73,7 @@ fn user<'a>(store: &'a GateStore, names: &'a GateNames) -> UserGates<'a> {
 /// The bypass must be stopped by the TPM's policy check, not by some unrelated error.
 fn assert_policy_failure<T: std::fmt::Debug>(result: passkey_tpm_tpm::Result<T>, what: &str) {
     match result {
-        Err(passkey_tpm_tpm::Error::Tss(e)) => {
+        Err(passkey_tpm_tpm::Error::Tss { source: e }) => {
             assert!(
                 e.to_string().contains("policy check failed"),
                 "{what}: unexpected TPM error {e}"

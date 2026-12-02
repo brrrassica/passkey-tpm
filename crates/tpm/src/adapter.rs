@@ -13,7 +13,9 @@ use tss_esapi::constants::CapabilityType;
 use tss_esapi::structures::CapabilityData;
 use tss_esapi::Context;
 
-use crate::error::{Error, Result};
+use snafu::ResultExt;
+
+use crate::error::{tpm_error, Error, Result, StateFileSnafu};
 use crate::gates::GateIndexes;
 use crate::policy::GateNames;
 use crate::sign::UserGates;
@@ -137,11 +139,17 @@ impl TpmBackend {
             ctx.get_capability(CapabilityType::Handles, nvgate::NV_BASE, 1024)
         })?;
         let CapabilityData::Handles(list) = data else {
-            return Err(Error::Corrupt("handle list"));
+            return Err(Error::Corrupt {
+                what: "handle list",
+            });
         };
         let used: Vec<u32> = list.iter().map(|h| u32::from(*h)).collect();
         let mut free = (nvgate::NV_BASE..=nvgate::NV_LAST).filter(|i| !used.contains(i));
-        let mut next = || free.next().ok_or(Error::Corrupt("no free NV index"));
+        let mut next = || {
+            free.next().ok_or(Error::Corrupt {
+                what: "no free NV index",
+            })
+        };
         Ok(GateIndexes {
             pin: next()?,
             uv: next()?,
@@ -154,10 +162,13 @@ impl TpmBackend {
         if self.users.contains_key(&uid.0) {
             return Ok(true);
         }
-        let mut store = match std::fs::read(self.user_dir(uid).join(GATES_FILE)) {
-            Ok(bytes) => GateStore::decode(&bytes).map_err(|_| Error::Corrupt("gates.v1"))?,
+        let path = self.user_dir(uid).join(GATES_FILE);
+        let mut store = match std::fs::read(&path) {
+            Ok(bytes) => {
+                GateStore::decode(&bytes).map_err(|_| Error::Corrupt { what: "gates.v1" })?
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e.into()),
+            Err(source) => return Err(Error::StateFile { path, source }),
         };
         if store.pending_pin.is_some() {
             // A PIN change was interrupted (HARD-06): finish it, so the new PIN is in force.
@@ -174,10 +185,13 @@ impl TpmBackend {
 
     /// Persists `uid`'s gate state.
     fn write_gates(&self, uid: Uid, store: &GateStore) -> Result<()> {
-        let bytes = store.encode().map_err(|_| Error::Corrupt("gates.v1"))?;
+        let bytes = store
+            .encode()
+            .map_err(|_| Error::Corrupt { what: "gates.v1" })?;
         let dir = self.user_dir(uid);
         create_private_dir(&dir)?;
-        Ok(fsutil::write_atomic(&dir.join(GATES_FILE), &bytes)?)
+        let path = dir.join(GATES_FILE);
+        fsutil::write_atomic(&path, &bytes).context(StateFileSnafu { path })
     }
 
     fn insert_user(&mut self, uid: Uid, store: GateStore) -> Result<()> {
@@ -217,7 +231,7 @@ impl TpmBackend {
         match self.load(uid) {
             Ok(true) => self.with_user(uid, f),
             Ok(false) => absent,
-            Err(e) => Err(e.to_tpm_error()),
+            Err(e) => Err(tpm_error(e)),
         }
     }
 
@@ -230,10 +244,13 @@ impl TpmBackend {
         let run = || -> Result<T> {
             self.load_or_provision(uid)?;
             let srk = self.srk()?;
-            let user = self.users.get(&uid.0).ok_or(Error::Corrupt("user state"))?;
+            let user = self
+                .users
+                .get(&uid.0)
+                .ok_or(Error::Corrupt { what: "user state" })?;
             f(&mut self.ctx, &srk, user)
         };
-        run().map_err(|e| e.to_tpm_error())
+        run().map_err(tpm_error)
     }
 }
 
@@ -246,8 +263,7 @@ impl TpmBackend {
         f: impl FnOnce(&mut Context, &Srk, &User) -> Result<GateStore>,
     ) -> std::result::Result<(), TpmError> {
         let result = self.with_user(uid, f).and_then(|store| {
-            self.write_gates(uid, &store)
-                .map_err(|e| e.to_tpm_error())?;
+            self.write_gates(uid, &store).map_err(tpm_error)?;
             Ok(store)
         });
         match result {
@@ -265,12 +281,19 @@ impl TpmBackend {
     }
 
     fn revoked_tags(&self, uid: Uid) -> std::result::Result<Vec<[u8; TAG_LEN]>, TpmError> {
-        match std::fs::read(self.user_dir(uid).join(REVOKED_FILE)) {
+        let path = self.user_dir(uid).join(REVOKED_FILE);
+        match std::fs::read(&path) {
             Ok(bytes) if bytes.len() % TAG_LEN == 0 => Ok(bytes.as_chunks::<TAG_LEN>().0.to_vec()),
-            // A corrupt list fails closed for every credential of this user.
-            Ok(_) => Err(TpmError::Unavailable),
+            // A corrupt list fails closed for every credential of this user. Unavailable, not
+            // PolicyFailed: the list itself is broken, not the credential.
+            Ok(_) => {
+                let _ = tpm_error(Error::Corrupt {
+                    what: "revoked credentials list",
+                });
+                Err(TpmError::Unavailable)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(_) => Err(TpmError::Unavailable),
+            Err(source) => Err(tpm_error(Error::StateFile { path, source })),
         }
     }
 
@@ -295,14 +318,19 @@ impl TpmBackend {
                 failures: 0,
                 since: 0,
             }),
-            Err(_) => Err(TpmError::Unavailable),
+            Err(source) => Err(tpm_error(Error::StateFile {
+                path: self.da_ledger_path(uid),
+                source,
+            })),
         }
     }
 
     fn write_da_ledger(&self, uid: Uid, ledger: DaLedger) -> std::result::Result<(), TpmError> {
-        create_private_dir(&self.state_dir.join(DA_DIR)).map_err(|_| TpmError::Unavailable)?;
-        fsutil::write_atomic(&self.da_ledger_path(uid), &ledger.encode())
-            .map_err(|_| TpmError::Unavailable)
+        create_private_dir(&self.state_dir.join(DA_DIR)).map_err(tpm_error)?;
+        let path = self.da_ledger_path(uid);
+        fsutil::write_atomic(&path, &ledger.encode())
+            .context(StateFileSnafu { path })
+            .map_err(tpm_error)
     }
 
     /// Runs `check`, a dictionary-attack-counted PIN check, against `uid`'s wrong-PIN budget
@@ -316,7 +344,7 @@ impl TpmBackend {
         uid: Uid,
         check: impl FnOnce(&mut Self) -> std::result::Result<T, TpmError>,
     ) -> std::result::Result<T, TpmError> {
-        let da = crate::health::da_status(&mut self.ctx).map_err(|e| e.to_tpm_error())?;
+        let da = crate::health::da_status(&mut self.ctx).map_err(tpm_error)?;
         let budget = u32::from(MAX_PIN_RETRIES).min(da.max_tries.saturating_sub(1));
         let ledger = self
             .read_da_ledger(uid)?
@@ -345,8 +373,8 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(dir)?;
-    Ok(())
+        .create(dir)
+        .context(StateFileSnafu { path: dir })
 }
 
 impl TpmOps for TpmBackend {
@@ -391,7 +419,7 @@ impl TpmOps for TpmBackend {
         &mut self,
         blobs: &CredBlobs,
     ) -> std::result::Result<([u8; 32], [u8; 32]), TpmError> {
-        credential::public_point(blobs).map_err(|e| e.to_tpm_error())
+        credential::public_point(blobs).map_err(tpm_error)
     }
 
     fn sign(
@@ -454,7 +482,7 @@ impl TpmOps for TpmBackend {
     }
 
     fn verify_pin(&mut self, uid: Uid, pin_hash: &[u8; 16]) -> std::result::Result<(), TpmError> {
-        if !self.load(uid).map_err(|e| e.to_tpm_error())? {
+        if !self.load(uid).map_err(tpm_error)? {
             // Same outcome as a provisioned user without a PIN (`pin::verify`).
             return Err(TpmError::PolicyFailed);
         }
@@ -479,24 +507,34 @@ impl TpmOps for TpmBackend {
                 _ => Ok(0),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(MAX_PIN_RETRIES),
-            Err(_) => Err(TpmError::Unavailable),
+            Err(source) => Err(tpm_error(Error::StateFile {
+                path: self.user_dir(uid).join(PIN_RETRIES_FILE),
+                source,
+            })),
         }
     }
 
     fn set_pin_retries(&mut self, uid: Uid, retries: u8) -> std::result::Result<(), TpmError> {
         let dir = self.user_dir(uid);
-        create_private_dir(&dir).map_err(|_| TpmError::Unavailable)?;
-        fsutil::write_atomic(&dir.join(PIN_RETRIES_FILE), &[retries.min(MAX_PIN_RETRIES)])
-            .map_err(|_| TpmError::Unavailable)
+        create_private_dir(&dir).map_err(tpm_error)?;
+        let path = dir.join(PIN_RETRIES_FILE);
+        fsutil::write_atomic(&path, &[retries.min(MAX_PIN_RETRIES)])
+            .context(StateFileSnafu { path })
+            .map_err(tpm_error)
     }
 
     fn resident_entries(&mut self, uid: Uid) -> std::result::Result<Vec<ResidentEntry>, TpmError> {
         match std::fs::read(self.user_dir(uid).join(RESIDENT_FILE)) {
-            Ok(bytes) => {
-                passkey_tpm_wire::resident::decode(&bytes).map_err(|_| TpmError::Unavailable)
-            }
+            Ok(bytes) => passkey_tpm_wire::resident::decode(&bytes).map_err(|_| {
+                tpm_error(Error::Corrupt {
+                    what: "resident credentials",
+                })
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(_) => Err(TpmError::Unavailable),
+            Err(source) => Err(tpm_error(Error::StateFile {
+                path: self.user_dir(uid).join(RESIDENT_FILE),
+                source,
+            })),
         }
     }
 
@@ -506,10 +544,16 @@ impl TpmOps for TpmBackend {
         entries: &[ResidentEntry],
     ) -> std::result::Result<(), TpmError> {
         let dir = self.user_dir(uid);
-        create_private_dir(&dir).map_err(|_| TpmError::Unavailable)?;
-        let bytes =
-            passkey_tpm_wire::resident::encode(entries).map_err(|_| TpmError::Unavailable)?;
-        fsutil::write_atomic(&dir.join(RESIDENT_FILE), &bytes).map_err(|_| TpmError::Unavailable)
+        create_private_dir(&dir).map_err(tpm_error)?;
+        let bytes = passkey_tpm_wire::resident::encode(entries).map_err(|_| {
+            tpm_error(Error::Corrupt {
+                what: "resident credentials",
+            })
+        })?;
+        let path = dir.join(RESIDENT_FILE);
+        fsutil::write_atomic(&path, &bytes)
+            .context(StateFileSnafu { path })
+            .map_err(tpm_error)
     }
 
     fn revoke_credential(&mut self, uid: Uid, id: &[u8]) -> std::result::Result<(), TpmError> {
@@ -519,9 +563,11 @@ impl TpmOps for TpmBackend {
             tags.push(tag);
         }
         let dir = self.user_dir(uid);
-        create_private_dir(&dir).map_err(|_| TpmError::Unavailable)?;
-        fsutil::write_atomic(&dir.join(REVOKED_FILE), &tags.concat())
-            .map_err(|_| TpmError::Unavailable)
+        create_private_dir(&dir).map_err(tpm_error)?;
+        let path = dir.join(REVOKED_FILE);
+        fsutil::write_atomic(&path, &tags.concat())
+            .context(StateFileSnafu { path })
+            .map_err(tpm_error)
     }
 
     fn reset_user(&mut self, uid: Uid) -> std::result::Result<(), TpmError> {
@@ -533,22 +579,22 @@ impl TpmOps for TpmBackend {
             // gates went with that TPM, and the NV indexes it lists may belong to another
             // user now. Only the files are left to remove.
             Err(Error::SrkMismatch) => Ok(()),
-            Err(e) => Err(e.to_tpm_error()),
+            Err(e) => Err(tpm_error(e)),
         };
         self.users.remove(&uid.0);
         result?;
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(TpmError::Unavailable),
+            Err(source) => Err(tpm_error(Error::StateFile { path: dir, source })),
         }
     }
 
     fn health(&mut self) -> std::result::Result<(), TpmError> {
         let pinned = self.users.values().next().map(|u| u.store.srk_name.clone());
         match pinned {
-            Some(name) => crate::health::check(&mut self.ctx, &name).map_err(|e| e.to_tpm_error()),
-            None => self.srk().map(|_| ()).map_err(|e| e.to_tpm_error()),
+            Some(name) => crate::health::check(&mut self.ctx, &name).map_err(tpm_error),
+            None => self.srk().map(|_| ()).map_err(tpm_error),
         }
     }
 }
