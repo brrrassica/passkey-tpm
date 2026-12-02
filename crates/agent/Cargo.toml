@@ -19,6 +19,9 @@ passkey-tpm-wire.workspace = true
 passkey-tpm-uv.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
+color-eyre.workspace = true
+passkey-tpm-log.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

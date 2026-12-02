@@ -8,13 +8,13 @@
 //! (`PresenceRequested`, AD-022); the agent shows an Allow/Deny notification and answers
 //! with `ConfirmPresence` on the same connection that made the `Ctap` call. A click on the
 //! notification allows (except for reset), and the question closes when its request ends.
-#![allow(clippy::print_stderr)]
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use color_eyre::eyre::WrapErr;
 use futures_util::StreamExt;
 use passkey_tpm_agent::{Effect, Hid};
 use passkey_tpm_core::ctap2::Gesture;
@@ -155,14 +155,14 @@ fn notifier(bus: Connection) -> mpsc::UnboundedSender<Note> {
         let session = match Connection::session().await {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("cannot connect to the session bus, no notifications: {e}");
+                tracing::warn!(error = %e, "cannot connect to the session bus, no notifications");
                 return;
             }
         };
         let notifier = match Notifier::new(&session).await {
             Ok(n) => n,
             Err(e) => {
-                eprintln!("cannot reach the notification server: {e}");
+                tracing::warn!(error = %e, "cannot reach the notification server, no notifications");
                 return;
             }
         };
@@ -173,6 +173,7 @@ fn notifier(bus: Connection) -> mpsc::UnboundedSender<Note> {
         while let Some(next) = rx.recv().await {
             match next {
                 Note::Fingerprint(rp) => {
+                    tracing::debug!(rp = %rp, "prompted request started");
                     active = true;
                     if !has_fingerprint(&bus).await {
                         continue;
@@ -184,6 +185,7 @@ fn notifier(bus: Connection) -> mpsc::UnboundedSender<Note> {
                     last = notifier.show(&n).await.ok();
                 }
                 Note::Close => {
+                    tracing::debug!(presence_open = presence.is_some(), "prompted request ended");
                     active = false;
                     if let Some(id) = last.take() {
                         let _ = notifier.close(id).await;
@@ -198,13 +200,15 @@ fn notifier(bus: Connection) -> mpsc::UnboundedSender<Note> {
                 Note::Presence { id, rp } => {
                     // The signal raced the end of its request: nothing left to answer.
                     if !active {
+                        tracing::debug!(id, "presence request after its request ended, ignored");
                         continue;
                     }
+                    tracing::debug!(id, prompt = %rp, "asking for presence");
                     let n = presence_note(&rp).replaces(last.take());
                     let (notification, answer) = match notifier.ask(&n).await {
                         Ok(asked) => asked,
                         Err(e) => {
-                            eprintln!("cannot show the presence notification: {e}");
+                            tracing::warn!(id, error = %e, "cannot show the presence notification");
                             continue;
                         }
                     };
@@ -223,10 +227,16 @@ fn notifier(bus: Connection) -> mpsc::UnboundedSender<Note> {
                             Answer::Action(key) if key == ALLOW || key == CLICK
                         );
                         if retired.load(Ordering::SeqCst) {
+                            tracing::debug!(
+                                id,
+                                allow,
+                                "presence answered after its request ended, not sent"
+                            );
                             return;
                         }
+                        tracing::debug!(id, allow, "presence answered");
                         if let Err(e) = confirm_presence(&bus, id, allow).await {
-                            eprintln!("ConfirmPresence failed: {e}");
+                            tracing::warn!(id, allow, error = %e, "ConfirmPresence failed");
                         }
                     });
                 }
@@ -265,14 +275,14 @@ fn watch_presence(bus: Connection, notes: mpsc::UnboundedSender<Note>) {
         let mut stream = match stream {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("cannot watch presence requests: {e}");
+                tracing::error!(error = %e, "cannot watch presence requests");
                 return;
             }
         };
         let dbus = match zbus::fdo::DBusProxy::new(&bus).await {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("cannot watch presence requests: {e}");
+                tracing::error!(error = %e, "cannot watch presence requests");
                 return;
             }
         };
@@ -313,7 +323,7 @@ fn watch_seat(bus: Connection, uid: u32, tx: mpsc::UnboundedSender<Input>) {
         let mut changes = match seat::changes(&bus).await {
             Ok(stream) => Some(stream),
             Err(e) => {
-                eprintln!("cannot watch logind sessions, polling only: {e}");
+                tracing::warn!(error = %e, "cannot watch logind sessions, polling only");
                 None
             }
         };
@@ -361,10 +371,10 @@ fn open_device(
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                eprintln!("ignoring uhid event: {e}");
+                tracing::debug!(error = %e, "ignoring uhid event");
             }
             Err(e) => {
-                eprintln!("uhid read failed: {e}");
+                tracing::error!(error = %e, "uhid read failed");
                 let _ = reader_tx.send(Input::DeviceGone);
                 return;
             }
@@ -387,7 +397,7 @@ fn apply(
                 let Some(writer) = writer else { continue };
                 for report in reports {
                     if let Err(e) = writer.write_input(&report) {
-                        eprintln!("uhid write failed: {e}");
+                        tracing::warn!(error = %e, "uhid write failed");
                     }
                 }
             }
@@ -399,7 +409,7 @@ fn apply(
                         match tokio::time::timeout(BROKER_TIMEOUT, ctap(&bus, request)).await {
                             Ok(Ok(r)) => r,
                             Ok(Err(e)) => {
-                                eprintln!("broker call failed: {e}");
+                                tracing::warn!(id, error = %e, "broker call failed");
                                 vec![STATUS_OTHER]
                             }
                             Err(_) => vec![STATUS_OTHER],
@@ -411,7 +421,7 @@ fn apply(
                 let bus = bus.clone();
                 tokio::spawn(async move {
                     if let Err(e) = cancel(&bus).await {
-                        eprintln!("broker cancel failed: {e}");
+                        tracing::warn!(error = %e, "broker cancel failed");
                     }
                 });
             }
@@ -426,21 +436,12 @@ fn apply(
 }
 
 #[tokio::main]
-async fn main() -> ExitCode {
-    let bus = match Connection::system().await {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("cannot connect to the system bus: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let uid = match own_uid() {
-        Ok(uid) => uid,
-        Err(e) => {
-            eprintln!("cannot determine the agent's uid: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+async fn main() -> color_eyre::Result<ExitCode> {
+    passkey_tpm_log::init("passkey-tpm-agent", "info");
+    let bus = Connection::system()
+        .await
+        .wrap_err("cannot connect to the system bus")?;
+    let uid = own_uid().wrap_err("cannot determine the agent's uid")?;
 
     let params = device_params(uid);
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -456,7 +457,7 @@ async fn main() -> ExitCode {
     let now_ms = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut hid = Hid::new(random_u32);
     let mut tick = tokio::time::interval(TICK);
-    eprintln!("passkey-tpm-agent ready");
+    tracing::info!("passkey-tpm-agent ready");
     loop {
         let link = if present { writer.as_ref() } else { None };
         tokio::select! {
@@ -472,11 +473,10 @@ async fn main() -> ExitCode {
                     match result {
                         Ok(()) => {
                             present = true;
-                            eprintln!("session active: virtual key added");
+                            tracing::info!("session active: virtual key added");
                         }
                         Err(e) => {
-                            eprintln!("cannot create the virtual FIDO device via /dev/uhid: {e}");
-                            return ExitCode::FAILURE;
+                            return Err(e).wrap_err("cannot create the virtual FIDO device via /dev/uhid");
                         }
                     }
                 }
@@ -485,16 +485,18 @@ async fn main() -> ExitCode {
                     present = false;
                     if let Some(Err(e)) = writer.as_ref().map(UhidWriter::remove_device) {
                         // Can't guarantee the device is gone: stop, which closes the handle.
-                        eprintln!("cannot remove the virtual key: {e}");
-                        return ExitCode::FAILURE;
+                        return Err(e).wrap_err("cannot remove the virtual key");
                     }
-                    eprintln!("session in the background: virtual key removed");
+                    tracing::info!("session in the background: virtual key removed");
                 }
                 Some(Input::Seat(_)) => {}
-                Some(Input::DeviceGone) | None => return ExitCode::FAILURE,
+                Some(Input::DeviceGone) | None => {
+                    tracing::error!("the virtual FIDO device went away; exiting");
+                    return Ok(ExitCode::FAILURE);
+                }
             },
             _ = tick.tick() => apply(hid.on_tick(now_ms()), link, &bus, &tx, &notes),
-            _ = tokio::signal::ctrl_c() => return ExitCode::SUCCESS,
+            _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
         }
     }
 }

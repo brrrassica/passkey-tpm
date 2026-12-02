@@ -774,14 +774,17 @@ dependencies = [
 name = "passkey-tpm-agent"
 version = "0.1.0-beta.4"
 dependencies = [
+ "color-eyre",
  "futures-util",
  "getrandom",
  "passkey-tpm-core",
  "passkey-tpm-desktop",
+ "passkey-tpm-log",
  "passkey-tpm-transport-uhid",
  "passkey-tpm-uv",
  "passkey-tpm-wire",
  "tokio",
+ "tracing",
  "zbus",
 ]
 
