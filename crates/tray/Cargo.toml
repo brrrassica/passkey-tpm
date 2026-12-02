@@ -10,6 +10,10 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+color-eyre.workspace = true
+passkey-tpm-log.workspace = true
+snafu.workspace = true
+tracing.workspace = true
 zbus.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal", "process"] }
 tokio-util.workspace = true

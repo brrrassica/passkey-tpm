@@ -6,6 +6,7 @@ use passkey_tpm_core::ctap2::{ClientPinSub, Command};
 use passkey_tpm_core::pin_protocol::{parse_platform_key, KeyAgreement, Protocol, SharedSecret};
 use passkey_tpm_wire::cbor::{self, Value};
 use sha2::{Digest, Sha256};
+use snafu::{ResultExt, Snafu};
 use zbus::Connection;
 use zeroize::Zeroizing;
 
@@ -17,14 +18,30 @@ pub const MIN_PIN_CHARS: usize = 4;
 pub const MAX_PIN_BYTES: usize = 63;
 
 /// Why a PIN operation failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Snafu)]
 pub enum PinError {
     /// The broker couldn't be reached.
-    Bus(String),
+    #[snafu(display("the passkey-tpm broker is not reachable"))]
+    Bus { source: zbus::Error },
     /// The authenticator answered with this CTAP status.
-    Status(u8),
+    #[snafu(display("passkey-tpm answered CTAP status {code:#04x}"))]
+    Status { code: u8 },
     /// The reply didn't parse.
-    Protocol(String),
+    #[snafu(display("unexpected answer from passkey-tpm: {what}"))]
+    Protocol { what: String },
+}
+
+/// A new PIN the CTAP rules reject; the message is shown to the user as is.
+#[derive(Debug, Snafu, PartialEq, Eq)]
+pub enum NewPinError {
+    #[snafu(display("The PINs don't match."))]
+    Mismatch,
+    #[snafu(display("The PIN needs at least {min} characters."))]
+    TooShort { min: usize },
+    #[snafu(display("The PIN can be at most {max} bytes long."))]
+    TooLong { max: usize },
+    #[snafu(display("The PIN can't contain a NUL character."))]
+    Nul,
 }
 
 impl PinError {
@@ -32,9 +49,11 @@ impl PinError {
     #[must_use]
     pub fn describe(&self) -> String {
         match self {
-            Self::Bus(e) => format!("The passkey-tpm service is not reachable ({e})."),
-            Self::Protocol(e) => format!("Unexpected answer from passkey-tpm ({e})."),
-            Self::Status(code) => match *code {
+            Self::Bus { source } => {
+                format!("The passkey-tpm service is not reachable ({source}).")
+            }
+            Self::Protocol { what } => format!("Unexpected answer from passkey-tpm ({what})."),
+            Self::Status { code } => match *code {
                 0x27 => "Only the user at the active session can change the PIN.",
                 0x30 => "A PIN is already set. Use Change PIN instead.",
                 0x31 => "The current PIN is wrong.",
@@ -53,25 +72,25 @@ impl PinError {
 ///
 /// # Errors
 ///
-/// A sentence describing the problem.
-pub fn check_new_pin(pin: &str, confirm: &str) -> Result<(), String> {
+/// [`NewPinError`], whose message is a sentence for the user.
+pub fn check_new_pin(pin: &str, confirm: &str) -> Result<(), NewPinError> {
     if pin != confirm {
-        return Err("The PINs don't match.".to_owned());
+        return MismatchSnafu.fail();
     }
     if pin.chars().count() < MIN_PIN_CHARS {
-        return Err(format!(
-            "The PIN needs at least {MIN_PIN_CHARS} characters."
-        ));
+        return TooShortSnafu { min: MIN_PIN_CHARS }.fail();
     }
     if pin.len() > MAX_PIN_BYTES {
-        return Err(format!(
-            "The PIN can be at most {MAX_PIN_BYTES} bytes long."
-        ));
+        return TooLongSnafu { max: MAX_PIN_BYTES }.fail();
     }
     if pin.contains('\0') {
-        return Err("The PIN can't contain a NUL character.".to_owned());
+        return NulSnafu.fail();
     }
     Ok(())
+}
+
+fn protocol(what: impl Into<String>) -> PinError {
+    PinError::Protocol { what: what.into() }
 }
 
 async fn ctap(conn: &Connection, request: &[u8]) -> Result<Vec<u8>, PinError> {
@@ -84,11 +103,11 @@ async fn ctap(conn: &Connection, request: &[u8]) -> Result<Vec<u8>, PinError> {
             &(request.to_vec(),),
         )
         .await
-        .map_err(|e| PinError::Bus(e.to_string()))?;
+        .context(BusSnafu)?;
     reply
         .body()
         .deserialize::<Vec<u8>>()
-        .map_err(|e| PinError::Protocol(e.to_string()))
+        .map_err(|e| protocol(format!("Ctap reply: {e}")))
 }
 
 /// The CBOR body of a successful response.
@@ -97,9 +116,9 @@ fn ok_body(response: &[u8]) -> Result<Option<Value>, PinError> {
         Some((0, [])) => Ok(None),
         Some((0, rest)) => cbor::decode(rest)
             .map(Some)
-            .map_err(|e| PinError::Protocol(format!("{e:?}"))),
-        Some((&code, _)) => Err(PinError::Status(code)),
-        None => Err(PinError::Protocol("empty response".to_owned())),
+            .map_err(|e| protocol(format!("{e:?}"))),
+        Some((&code, _)) => Err(PinError::Status { code }),
+        None => Err(protocol("empty response".to_owned())),
     }
 }
 
@@ -116,7 +135,7 @@ fn request(command: Command, params: Vec<(Value, Value)>) -> Vec<u8> {
 /// [`PinError`] if the broker can't be asked.
 pub async fn is_set(conn: &Connection) -> Result<bool, PinError> {
     let info = ok_body(&ctap(conn, &[Command::GetInfo.code()]).await?)?
-        .ok_or_else(|| PinError::Protocol("empty getInfo".to_owned()))?;
+        .ok_or_else(|| protocol("empty getInfo".to_owned()))?;
     Ok(info
         .map_get(&Value::int_key(4))
         .and_then(|o| o.map_get(&Value::Text("clientPin".to_owned())))
@@ -145,24 +164,22 @@ impl Session {
             ),
         )
         .await?;
-        let body = ok_body(&resp)?.ok_or_else(|| PinError::Protocol("no key".to_owned()))?;
+        let body = ok_body(&resp)?.ok_or_else(|| protocol("no key".to_owned()))?;
         let auth_key = body
             .map_get(&Value::int_key(1))
-            .ok_or_else(|| PinError::Protocol("no keyAgreement".to_owned()))
-            .and_then(|k| {
-                parse_platform_key(k).map_err(|e| PinError::Protocol(format!("{e:?}")))
-            })?;
-        let key = KeyAgreement::generate().map_err(|e| PinError::Protocol(format!("{e:?}")))?;
+            .ok_or_else(|| protocol("no keyAgreement".to_owned()))
+            .and_then(|k| parse_platform_key(k).map_err(|e| protocol(format!("{e:?}"))))?;
+        let key = KeyAgreement::generate().map_err(|e| protocol(format!("{e:?}")))?;
         let shared = key
             .shared_secret(Protocol::Two, &auth_key)
-            .map_err(|e| PinError::Protocol(format!("{e:?}")))?;
+            .map_err(|e| protocol(format!("{e:?}")))?;
         Ok(Self { key, shared })
     }
 
     fn encrypt(&self, data: &[u8]) -> Result<Vec<u8>, PinError> {
         self.shared
             .encrypt(data)
-            .map_err(|e| PinError::Protocol(format!("{e:?}")))
+            .map_err(|e| protocol(format!("{e:?}")))
     }
 
     /// `newPinEnc`: the PIN zero-padded to 64 bytes, encrypted.
@@ -242,12 +259,31 @@ mod tests {
     }
 
     #[test]
+    fn new_pin_messages_are_sentences() {
+        use super::NewPinError;
+        assert_eq!(check_new_pin("1234", "1235"), Err(NewPinError::Mismatch));
+        assert_eq!(
+            check_new_pin("123", "123").unwrap_err().to_string(),
+            "The PIN needs at least 4 characters."
+        );
+        assert_eq!(
+            check_new_pin(&"x".repeat(64), &"x".repeat(64))
+                .unwrap_err()
+                .to_string(),
+            "The PIN can be at most 63 bytes long."
+        );
+    }
+
+    #[test]
     fn responses() {
-        assert_eq!(ok_body(&[0]), Ok(None));
-        assert_eq!(ok_body(&[0x31]), Err(PinError::Status(0x31)));
+        assert!(matches!(ok_body(&[0]), Ok(None)));
+        assert!(matches!(
+            ok_body(&[0x31]),
+            Err(PinError::Status { code: 0x31 })
+        ));
         assert!(ok_body(&[]).is_err());
         assert_eq!(
-            PinError::Status(0x31).describe(),
+            PinError::Status { code: 0x31 }.describe(),
             "The current PIN is wrong."
         );
     }

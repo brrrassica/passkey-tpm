@@ -1,6 +1,7 @@
 //! PIN entry through zenity or kdialog (the tray has no GUI toolkit of its own). The PINs
 //! come back on the helper's stdout, never on a command line.
 
+use snafu::{ResultExt, Snafu};
 use std::process::Stdio;
 
 use tokio::process::Command;
@@ -22,14 +23,26 @@ pub struct PinEntry {
 }
 
 /// Why no PIN was entered.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Snafu)]
 pub enum DialogError {
     /// The user closed or cancelled the dialog.
+    #[snafu(display("the PIN dialog was cancelled"))]
     Cancelled,
     /// Neither zenity nor kdialog is installed.
+    #[snafu(display("neither zenity nor kdialog is installed"))]
     NoHelper,
-    /// The helper failed.
-    Failed(String),
+    /// The helper couldn't be run.
+    #[snafu(display("cannot run the PIN dialog"))]
+    Spawn { source: std::io::Error },
+    /// The helper's answer isn't UTF-8.
+    #[snafu(display("the PIN dialog's answer is not UTF-8"))]
+    NotUtf8,
+    /// The helper's form answer has the wrong number of fields.
+    #[snafu(display("the PIN dialog answered {got} fields, expected {expected}"))]
+    FieldCount { expected: usize, got: usize },
+    /// A field the dialog should have filled is missing.
+    #[snafu(display("the PIN dialog left a field out"))]
+    MissingField,
 }
 
 fn on_path(program: &str) -> bool {
@@ -44,14 +57,13 @@ async fn output(cmd: &mut Command) -> Result<Zeroizing<String>, DialogError> {
         .stdout(Stdio::piped())
         .output()
         .await
-        .map_err(|e| DialogError::Failed(e.to_string()))?;
+        .context(SpawnSnafu)?;
     let stdout = Zeroizing::new(out.stdout);
     if !out.status.success() {
         return Err(DialogError::Cancelled);
     }
-    let text = Zeroizing::new(
-        String::from_utf8(stdout.to_vec()).map_err(|_| DialogError::Failed("not UTF-8".into()))?,
-    );
+    let text =
+        Zeroizing::new(String::from_utf8(stdout.to_vec()).map_err(|_| DialogError::NotUtf8)?);
     Ok(Zeroizing::new(
         text.strip_suffix('\n').unwrap_or(&text).to_owned(),
     ))
@@ -66,10 +78,10 @@ fn fields(text: &str, n: usize) -> Result<Vec<Zeroizing<String>>, DialogError> {
     if parts.len() == n {
         Ok(parts)
     } else {
-        Err(DialogError::Failed(format!(
-            "expected {n} fields, got {}",
-            parts.len()
-        )))
+        Err(DialogError::FieldCount {
+            expected: n,
+            got: parts.len(),
+        })
     }
 }
 
@@ -93,7 +105,7 @@ pub async fn ask(change: bool) -> Result<PinEntry, DialogError> {
         let mut f = fields(&out, if change { 3 } else { 2 })?.into_iter();
         let current = if change { f.next() } else { None };
         let (Some(new), Some(confirm)) = (f.next(), f.next()) else {
-            return Err(DialogError::Failed("missing field".into()));
+            return Err(DialogError::MissingField);
         };
         return Ok(PinEntry {
             current: current.unwrap_or_default(),

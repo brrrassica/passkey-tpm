@@ -2,12 +2,12 @@
 //!
 //! Menu callbacks only send a [`Command`]; the loop in [`main`] runs probes and enrollment
 //! as tasks and pushes state back through the tray [`Handle`].
-#![allow(clippy::print_stderr)]
 
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use color_eyre::eyre::WrapErr;
 use passkey_tpm_desktop::notify::{Notification, Notifier};
 use passkey_tpm_desktop::tray::{
     self, Category, Handle, Icon, MenuItem, StandardItem, Status, ToolTip,
@@ -185,7 +185,7 @@ fn notifier(session: Connection) -> mpsc::UnboundedSender<Note> {
         let notifier = match Notifier::new(&session).await {
             Ok(n) => n,
             Err(e) => {
-                eprintln!("cannot reach the notification server: {e}");
+                tracing::warn!(error = %e, "cannot reach the notification server, no notifications");
                 return;
             }
         };
@@ -198,7 +198,7 @@ fn notifier(session: Connection) -> mpsc::UnboundedSender<Note> {
                 .replaces(last.filter(|_| note.replace));
             match notifier.show(&n).await {
                 Ok(id) => last = Some(id),
-                Err(e) => eprintln!("cannot show notification: {e}"),
+                Err(e) => tracing::warn!(error = %e, "cannot show a notification"),
             }
         }
     });
@@ -278,12 +278,16 @@ async fn pin_flow(system: &Connection, action: PinAction) -> Option<Message> {
                     .to_owned(),
             );
         }
-        Err(dialog::DialogError::Failed(e)) => {
-            return failed(format!("The PIN dialog failed: {e}"));
+        Err(e) => {
+            tracing::warn!(error = %passkey_tpm_tray::chain(&e), "PIN dialog failed");
+            return failed(format!(
+                "The PIN dialog failed: {}.",
+                passkey_tpm_tray::chain(&e)
+            ));
         }
     };
     if let Err(problem) = pin::check_new_pin(&entry.new, &entry.confirm) {
-        return failed(problem);
+        return failed(problem.to_string());
     }
     let result = if change {
         pin::change(system, &entry.current, &entry.new).await
@@ -295,7 +299,10 @@ async fn pin_flow(system: &Connection, action: PinAction) -> Option<Message> {
             if change { "PIN changed" } else { "PIN set" }.to_owned(),
             "Websites will ask for this PIN when you use a passkey.".to_owned(),
         )),
-        Err(e) => failed(e.describe()),
+        Err(e) => {
+            tracing::warn!(error = %passkey_tpm_tray::chain(&e), "PIN operation failed");
+            failed(e.describe())
+        }
     }
 }
 
@@ -326,21 +333,18 @@ fn spawn_enroll(
 }
 
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn main() -> color_eyre::Result<ExitCode> {
+    passkey_tpm_log::init("passkey-tpm-tray", "info");
     let system = match Connection::system().await {
         Ok(c) => Some(c),
         Err(e) => {
-            eprintln!("cannot connect to the system bus: {e}");
+            tracing::warn!(error = %e, "cannot connect to the system bus");
             None
         }
     };
-    let session = match Connection::session().await {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("cannot connect to the session bus: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let session = Connection::session()
+        .await
+        .wrap_err("cannot connect to the session bus")?;
 
     match session
         .request_name_with_flags(SINGLE_INSTANCE_NAME, RequestNameFlags::DO_NOT_QUEUE)
@@ -349,12 +353,11 @@ async fn main() -> ExitCode {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
         // zbus reports `Exists` as `Error::NameTaken`.
         Ok(RequestNameReply::Exists | RequestNameReply::InQueue) | Err(zbus::Error::NameTaken) => {
-            eprintln!("passkey-tpm-tray is already running");
-            return ExitCode::SUCCESS;
+            tracing::info!("passkey-tpm-tray is already running");
+            return Ok(ExitCode::SUCCESS);
         }
         Err(e) => {
-            eprintln!("cannot claim {SINGLE_INSTANCE_NAME}: {e}");
-            return ExitCode::FAILURE;
+            return Err(e).wrap_err(format!("cannot claim {SINGLE_INSTANCE_NAME}"));
         }
     }
 
@@ -365,13 +368,9 @@ async fn main() -> ExitCode {
         tx: tx.clone(),
     };
     // Autostart can run before the panel: the item registers whenever a watcher appears.
-    let handle = match tray::spawn(&session, app).await {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("cannot register the tray icon: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let handle = tray::spawn(&session, app)
+        .await
+        .wrap_err("cannot register the tray icon")?;
 
     let notes = notifier(session.clone());
     let busy = Arc::new(tokio::sync::Mutex::new(()));
@@ -443,5 +442,5 @@ async fn main() -> ExitCode {
         let _ = tokio::time::timeout(QUIT_GRACE, done).await;
     }
     handle.shutdown().await;
-    ExitCode::SUCCESS
+    Ok(ExitCode::SUCCESS)
 }

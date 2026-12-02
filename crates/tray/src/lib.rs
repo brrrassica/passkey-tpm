@@ -416,8 +416,32 @@ pub fn fingerprint_pixmap(size: u32, rgb: [u8; 3]) -> Pixmap {
     Pixmap { size, data }
 }
 
+/// `e` and its causes on one line, `outer: inner: root`, for menu entries and notifications.
+#[must_use]
+pub fn chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chain_joins_the_causes() {
+        let e = crate::dialog::DialogError::Spawn {
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "zenity: not found"),
+        };
+        assert_eq!(
+            super::chain(&e),
+            "cannot run the PIN dialog: zenity: not found"
+        );
+    }
+
     use super::*;
 
     fn owned(names: &[&str]) -> Vec<String> {

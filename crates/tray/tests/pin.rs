@@ -51,28 +51,36 @@ async fn set_then_change_the_pin_through_the_broker() {
     serve(&broker_conn, broker).await.unwrap();
     let client = bus.connect().await;
 
-    assert_eq!(pin::is_set(&client).await, Ok(false));
-    assert_eq!(
-        pin::change(&client, "1234", "5678").await,
-        Err(PinError::Status(0x35)),
+    assert!(!pin::is_set(&client).await.expect("is_set"));
+    assert!(
+        matches!(
+            pin::change(&client, "1234", "5678").await,
+            Err(PinError::Status { code: 0x35 })
+        ),
         "PIN_NOT_SET"
     );
     pin::set(&client, "1234").await.unwrap();
-    assert_eq!(pin::is_set(&client).await, Ok(true));
-    assert_eq!(
-        pin::set(&client, "9999").await,
-        Err(PinError::Status(0x30)),
+    assert!(pin::is_set(&client).await.expect("is_set"));
+    assert!(
+        matches!(
+            pin::set(&client, "9999").await,
+            Err(PinError::Status { code: 0x30 })
+        ),
         "already set"
     );
-    assert_eq!(
-        pin::change(&client, "0000", "5678").await,
-        Err(PinError::Status(0x31)),
+    assert!(
+        matches!(
+            pin::change(&client, "0000", "5678").await,
+            Err(PinError::Status { code: 0x31 })
+        ),
         "wrong current PIN"
     );
     pin::change(&client, "1234", "5678").await.unwrap();
-    assert_eq!(
-        pin::change(&client, "1234", "9999").await,
-        Err(PinError::Status(0x31)),
+    assert!(
+        matches!(
+            pin::change(&client, "1234", "9999").await,
+            Err(PinError::Status { code: 0x31 })
+        ),
         "old PIN no longer works"
     );
     let _ = std::fs::remove_dir_all(&state);

@@ -4,7 +4,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use passkey_tpm_uv::fprintd;
+use passkey_tpm_uv::fprintd::{self, FprintdError};
+use snafu::{ResultExt, Snafu};
 use zbus::Connection;
 use zbus::{OwnedObjectPath, OwnedVariant};
 
@@ -19,28 +20,38 @@ pub const BROKER_PATH: &str = "/io/github/dangerousplay/PasskeyTpm1";
 /// The agent's systemd user unit.
 pub const AGENT_UNIT: &str = "passkey-tpm-agent.service";
 
-async fn bounded<T>(fut: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+/// Why a probe found its subject missing, unreachable or unknown.
+#[derive(Debug, Snafu)]
+enum ProbeError {
+    #[snafu(display("timed out after {}s", PROBE_TIMEOUT.as_secs()))]
+    TimedOut,
+    #[snafu(display("{step}"))]
+    DBus { step: String, source: zbus::Error },
+    #[snafu(transparent)]
+    Fprintd { source: FprintdError },
+}
+
+impl ProbeError {
+    /// One line for the menu: the step and its causes.
+    fn line(&self) -> String {
+        crate::chain(self)
+    }
+}
+
+async fn bounded<T>(fut: impl Future<Output = Result<T, ProbeError>>) -> Result<T, ProbeError> {
     tokio::time::timeout(PROBE_TIMEOUT, fut)
         .await
-        .unwrap_or_else(|_| Err("timed out".to_owned()))
+        .unwrap_or_else(|_| TimedOutSnafu.fail())
 }
 
 /// fprintd's default device and the calling user's enrolled fingers.
 pub async fn reader(system: &Connection) -> Reader {
-    let description = async {
-        fprintd::device_description(system)
-            .await
-            .map_err(|e| e.summary())
-    };
+    let description = async { Ok(fprintd::device_description(system).await?) };
     let name = match bounded(description).await {
         Ok(name) => name,
-        Err(e) => return Reader::Missing(e),
+        Err(e) => return Reader::Missing(e.line()),
     };
-    let fingers = async {
-        fprintd::enrolled_fingers(system, "")
-            .await
-            .map_err(|e| e.summary())
-    };
+    let fingers = async { Ok(fprintd::enrolled_fingers(system, "").await?) };
     let enrolled = bounded(fingers).await.ok();
     Reader::Present { name, enrolled }
 }
@@ -59,11 +70,13 @@ pub async fn broker(system: &Connection) -> Broker {
             )
             .await
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .context(DBusSnafu {
+                step: "Introspect the broker",
+            })
     };
     match bounded(call).await {
         Ok(()) => Broker::Reachable,
-        Err(e) => Broker::Unreachable(e),
+        Err(e) => Broker::Unreachable(e.line()),
     }
 }
 
@@ -71,7 +84,7 @@ async fn unit_property(
     session: &Connection,
     unit: &OwnedObjectPath,
     name: &str,
-) -> Result<String, String> {
+) -> Result<String, ProbeError> {
     let reply = session
         .call_method(
             Some("org.freedesktop.systemd1"),
@@ -81,12 +94,15 @@ async fn unit_property(
             &("org.freedesktop.systemd1.Unit", name),
         )
         .await
-        .map_err(|e| format!("Get {name}: {e}"))?;
-    let value: OwnedVariant = reply
-        .body()
-        .deserialize()
-        .map_err(|e| format!("{name}: {e}"))?;
-    String::try_from(value).map_err(|e| format!("{name}: {e}"))
+        .context(DBusSnafu {
+            step: format!("Get {name}"),
+        })?;
+    let value: OwnedVariant = reply.body().deserialize().context(DBusSnafu {
+        step: format!("{name} reply"),
+    })?;
+    String::try_from(value).context(DBusSnafu {
+        step: format!("{name} value"),
+    })
 }
 
 /// The agent unit's state from the systemd user manager. `LoadUnit` (unlike `GetUnit`) also
@@ -105,11 +121,10 @@ pub async fn virtual_key(session: Option<&Connection>) -> VirtualKey {
                 &(AGENT_UNIT,),
             )
             .await
-            .map_err(|e| format!("LoadUnit: {e}"))?;
-        let unit: OwnedObjectPath = reply
-            .body()
-            .deserialize()
-            .map_err(|e| format!("LoadUnit reply: {e}"))?;
+            .context(DBusSnafu { step: "LoadUnit" })?;
+        let unit: OwnedObjectPath = reply.body().deserialize().context(DBusSnafu {
+            step: "LoadUnit reply",
+        })?;
         let load = unit_property(session, &unit, "LoadState").await?;
         if load != "loaded" {
             return Ok(VirtualKey::Unknown(format!("{AGENT_UNIT} is {load}")));
@@ -121,16 +136,19 @@ pub async fn virtual_key(session: Option<&Connection>) -> VirtualKey {
             VirtualKey::Inactive(active)
         })
     };
-    bounded(probe).await.unwrap_or_else(VirtualKey::Unknown)
+    bounded(probe)
+        .await
+        .unwrap_or_else(|e| VirtualKey::Unknown(e.line()))
 }
 
 /// Whether the calling user has a PIN, asked through the broker (getInfo). Runs a broker
 /// request (and an audit line in its journal), so it isn't part of the periodic refresh.
 pub async fn pin(system: &Connection) -> PinState {
-    match bounded(async { crate::pin::is_set(system).await.map_err(|e| e.describe()) }).await {
-        Ok(true) => PinState::Set,
-        Ok(false) => PinState::NotSet,
-        Err(e) => PinState::Unknown(e),
+    match tokio::time::timeout(PROBE_TIMEOUT, crate::pin::is_set(system)).await {
+        Ok(Ok(true)) => PinState::Set,
+        Ok(Ok(false)) => PinState::NotSet,
+        Ok(Err(e)) => PinState::Unknown(e.describe()),
+        Err(_) => PinState::Unknown(TimedOutSnafu.build().line()),
     }
 }
 

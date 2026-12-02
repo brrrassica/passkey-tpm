@@ -883,16 +883,20 @@ version = "0.1.0-beta.4"
 name = "passkey-tpm-tray"
 version = "0.1.0-beta.4"
 dependencies = [
+ "color-eyre",
  "passkey-tpm-core",
  "passkey-tpm-desktop",
+ "passkey-tpm-log",
  "passkey-tpm-testkit",
  "passkey-tpm-tpm",
  "passkey-tpm-uv",
  "passkey-tpm-uvd",
  "passkey-tpm-wire",
  "sha2",
+ "snafu",
  "tokio",
  "tokio-util",
+ "tracing",
  "tss-esapi",
  "zbus",
  "zeroize",
