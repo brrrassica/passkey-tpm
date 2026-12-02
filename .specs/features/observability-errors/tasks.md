@@ -1,18 +1,268 @@
 # Observability and Errors — Tasks
 
-Gate per task: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`; also `cargo xtask deny` for T1. Final: `cargo xtask ci`.
-Spec: `spec.md`; decisions: `context.md`; design: `design.md`. One commit per task, Conventional Commits.
+**Design**: `.specs/features/observability-errors/design.md`
+**Spec**: `.specs/features/observability-errors/spec.md` (decisions: `context.md`)
+**Status**: Approved
 
-| ID | What | Where | Depends | Reqs | Tests | Status |
-|---|---|---|---|---|---|---|
-| T1 | Workspace deps; new crate `passkey-tpm-log` (`init`, sink detection, filter, eyre hook) | `Cargo.toml`, `crates/log/`, `deny.toml` if needed | — | OBS-01..05, 12..15 | unit: `filter_directive` (precedence, invalid → info + warning), `is_journal_stream` (match/mismatch/malformed/absent), `init` twice doesn't panic; `cargo xtask deny` | Pending |
-| T2 | tpm: snafu `Error`/`OrError`, `StateFile { path }`, boundary `tpm_error` logging | `crates/tpm/src/{error,policy,adapter,health}.rs` | T1 | OBS-08..11 | existing tpm tests green; unit: Display/source chain of `StateFile`; swtpm: replaced-TPM test captures a `warn` naming `SrkMismatch` (test subscriber via `tracing::subscriber::with_default` + in-memory `MakeWriter`) | Pending |
-| T3 | uv: snafu errors, tracing | `crates/uv/src/` | T1 | OBS-07, 08 | uv tests green; unit for the new error Display | Pending |
-| T4 | uvd: `passkey-tpm-log` init, tracing events, audit line, color-eyre main; remove `print_stderr` allows | `crates/uvd/src/` | T1, T2, T3 | OBS-06, 07, 12 | uvd tests green; unit: audit event message is exactly `request uid=1000 command=0x04 len=1` with fields (captured subscriber) | Pending |
-| T5 | agent: same as T4 for the agent | `crates/agent/src/` | T1, T3 | OBS-07, 08, 12 | agent tests green | Pending |
-| T6 | cli: `CliError`, color-eyre main, tracing for diagnostics; stdout output kept | `crates/cli/src/` | T1, T2 | OBS-07, 08, 12..14 | cli tests green; unit: `remove_user` errors name the path; run the binary with a bad `--state-dir` piped through `cat`: no ANSI, path in the chain | Pending |
-| T7 | tray: snafu `DialogError`/`PinError`, tracing, color-eyre main | `crates/tray/src/` | T1 | OBS-07, 08, 12 | tray tests green | Pending |
-| T8 | transport-uhid: `UhidError` | `crates/transport-uhid/src/` | T1 | OBS-08 | transport-uhid tests green (encode rejects long fields with the field name) | Pending |
-| T9 | Workspace lint `print_stderr = "deny"`; docs: STATE AD entry, CONTRIBUTING (logging env vars, journald fields), README troubleshooting (`PASSKEY_TPM_LOG=debug`, `journalctl -o verbose`); final `cargo xtask ci` | `Cargo.toml`, `.specs/project/STATE.md`, `CONTRIBUTING.md`, `README.md` | T2–T8 | OBS-07 | `cargo xtask ci` green | Pending |
+---
 
-Parallel after T1: T2, T3, T7, T8. Then T4 (after T2, T3), T5 (after T3), T6 (after T2). T9 last.
+## Execution Plan
+
+### Phase 1: Foundation
+
+```
+T1
+```
+
+### Phase 2: Crates (Parallel OK)
+
+```
+T1 ──┬→ T2 ─┬→ T4
+     ├→ T3 ─┼→ T5
+     │      └→ T6 (needs T2)
+     ├→ T7
+     └→ T8
+```
+
+### Phase 3: Integration
+
+```
+T2..T8 → T9
+```
+
+---
+
+## Task Breakdown
+
+### T1: Add workspace deps and the passkey-tpm-log crate
+
+**What**: Workspace deps (tracing, tracing-subscriber with std/fmt/ansi/env-filter/registry and default-features off, tracing-journald, tracing-error, color-eyre, snafu); new crate `passkey-tpm-log` with `init(identifier) -> Sink`, journal-stream detection, env filter (PASSKEY_TPM_LOG, RUST_LOG, info), color-eyre hook (Theme::new on non-TTY, no env section), idempotent init
+**Where**: `Cargo.toml`, `crates/log/` (new), `deny.toml` only if needed
+**Depends on**: None
+**Reuses**: existing crate patterns; `design.md`
+**Requirement**: OBS-01, OBS-02, OBS-03, OBS-04, OBS-05, OBS-12, OBS-13, OBS-14, OBS-15
+
+**Tools**:
+
+- MCP: NONE
+- Skill: NONE
+
+**Done when**:
+
+- [ ] `filter_directive` unit tests: PASSKEY_TPM_LOG over RUST_LOG over `info`; invalid directive gives `info` plus one warning
+- [ ] `is_journal_stream` unit tests: match, dev/ino mismatch, malformed, absent
+- [ ] calling `init` twice does not panic
+- [ ] `cargo xtask deny` passes
+- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [ ] Test count: no fewer tests than before the task (no silent deletions)
+
+**Tests**: unit
+**Gate**: quick
+
+---
+
+### T2: Convert the tpm crate to snafu errors and log at the CTAP boundary [P]
+
+**What**: `Error` and `policy::OrError` derive Snafu; `Tss`/`Io` keep `?` via `context(false)`; new `StateFile { path, source }` for state files; `tpm_error(e)` logs the snafu Report (debug for WrongPin/Lockout, warn otherwise) then maps; it replaces `.map_err(|e| e.to_tpm_error())` and the `map_err(|_| TpmError::Unavailable)` sites that drop an io::Error
+**Where**: `crates/tpm/src/error.rs`, `crates/tpm/src/policy.rs`, `crates/tpm/src/adapter.rs`, `crates/tpm/src/health.rs`
+**Depends on**: T1
+**Reuses**: existing crate patterns; `design.md`
+**Requirement**: OBS-08, OBS-09, OBS-10, OBS-11
+
+**Tools**:
+
+- MCP: NONE
+- Skill: NONE
+
+**Done when**:
+
+- [ ] No hand-written Display/Error impl remains in crates/tpm/src
+- [ ] `to_tpm_error` mapping unchanged; all existing tpm tests green
+- [ ] unit test: `StateFile` Display names the path and `source()` is the io::Error
+- [ ] swtpm test `state_from_a_replaced_tpm_is_reported_and_reset` also captures a warn event naming SrkMismatch (thread-local subscriber with an in-memory writer)
+- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [ ] Test count: no fewer tests than before the task (no silent deletions)
+
+**Tests**: unit, integration (swtpm)
+**Gate**: quick
+
+---
+
+### T3: Convert the uv crate to snafu errors and tracing [P]
+
+**What**: Replace `String` errors and the mock `FprintError` with snafu enums; replace prints with tracing events
+**Where**: `crates/uv/src/`
+**Depends on**: T1
+**Reuses**: existing crate patterns; `design.md`
+**Requirement**: OBS-07, OBS-08
+
+**Tools**:
+
+- MCP: NONE
+- Skill: NONE
+
+**Done when**:
+
+- [ ] No `Result<_, String>` or prints remain in crates/uv/src
+- [ ] uv tests green; unit test for the new error Display
+- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [ ] Test count: no fewer tests than before the task (no silent deletions)
+
+**Tests**: unit
+**Gate**: quick
+
+---
+
+### T4: Move uvd to passkey-tpm-log, tracing and color-eyre
+
+**What**: `main` calls `passkey_tpm_log::init("passkey-tpm-uvd")` and returns `color_eyre::Result<ExitCode>`; every eprintln becomes a tracing event; the audit event keeps the exact message `request uid={uid} command={cmd:#04x} len={len}` with fields uid, command, len; stale users are warn events with field uid; `#[allow(clippy::print_stderr)]` removed
+**Where**: `crates/uvd/src/`
+**Depends on**: T1, T2, T3
+**Reuses**: existing crate patterns; `design.md`
+**Requirement**: OBS-06, OBS-07, OBS-12
+
+**Tools**:
+
+- MCP: NONE
+- Skill: NONE
+
+**Done when**:
+
+- [ ] No eprintln/println remain in crates/uvd/src
+- [ ] unit test: captured audit event message is exactly `request uid=1000 command=0x04 len=1` and has the three fields
+- [ ] uvd tests green
+- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [ ] Test count: no fewer tests than before the task (no silent deletions)
+
+**Tests**: unit
+**Gate**: quick
+
+---
+
+### T5: Move the agent to passkey-tpm-log, tracing and color-eyre [P]
+
+**What**: Same as T4 for the agent: init, color-eyre main, tracing events (warn/error for uhid, broker and notification failures; debug for each presence-flow step: Fingerprint, Presence, Close, answer, retired check)
+**Where**: `crates/agent/src/`
+**Depends on**: T1, T3
+**Reuses**: existing crate patterns; `design.md`
+**Requirement**: OBS-07, OBS-08, OBS-12
+
+**Tools**:
+
+- MCP: NONE
+- Skill: NONE
+
+**Done when**:
+
+- [ ] No eprintln/println remain in crates/agent/src
+- [ ] agent tests green
+- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [ ] Test count: no fewer tests than before the task (no silent deletions)
+
+**Tests**: unit
+**Gate**: quick
+
+---
+
+### T6: Give the CLI a CliError, color-eyre main and tracing diagnostics [P]
+
+**What**: Replace `Result<_, String>` with a snafu `CliError` (ReadState { path }, Decode, Tpm { op }, Usage); `main` returns `color_eyre::Result<ExitCode>`; diagnostics through tracing with default level warn; command output stays println with `#[allow(clippy::print_stdout)]` only at output points
+**Where**: `crates/cli/src/`
+**Depends on**: T1, T2
+**Reuses**: existing crate patterns; `design.md`
+**Requirement**: OBS-07, OBS-08, OBS-12, OBS-13, OBS-14
+
+**Tools**:
+
+- MCP: NONE
+- Skill: NONE
+
+**Done when**:
+
+- [ ] No `Result<_, String>` remains in crates/cli/src
+- [ ] unit test: `remove_user` error names the state path
+- [ ] running the binary with `user remove --uid 1 --state-dir /nonexistent --force` piped through `cat` prints no ANSI escapes and the chain names the path
+- [ ] cli tests green
+- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [ ] Test count: no fewer tests than before the task (no silent deletions)
+
+**Tests**: unit
+**Gate**: quick
+
+---
+
+### T7: Convert the tray to snafu errors, tracing and color-eyre [P]
+
+**What**: `DialogError` and `PinError` derive Snafu with context on dialog spawn; String errors replaced; init + color-eyre main; prints become tracing events
+**Where**: `crates/tray/src/`
+**Depends on**: T1
+**Reuses**: existing crate patterns; `design.md`
+**Requirement**: OBS-07, OBS-08, OBS-12
+
+**Tools**:
+
+- MCP: NONE
+- Skill: NONE
+
+**Done when**:
+
+- [ ] No `Result<_, String>`, hand-written Display impls or prints remain in crates/tray/src
+- [ ] tray tests green
+- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [ ] Test count: no fewer tests than before the task (no silent deletions)
+
+**Tests**: unit
+**Gate**: quick
+
+---
+
+### T8: Give transport-uhid a typed UhidError [P]
+
+**What**: Snafu `UhidError` (Field { field, capacity }, Io { source }) instead of io::Error built from strings; callers adjusted
+**Where**: `crates/transport-uhid/src/` and its callers
+**Depends on**: T1
+**Reuses**: existing crate patterns; `design.md`
+**Requirement**: OBS-08
+
+**Tools**:
+
+- MCP: NONE
+- Skill: NONE
+
+**Done when**:
+
+- [ ] encode rejects a too-long field with an error naming the field
+- [ ] transport-uhid tests green
+- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [ ] Test count: no fewer tests than before the task (no silent deletions)
+
+**Tests**: unit
+**Gate**: quick
+
+---
+
+### T9: Deny print_stderr workspace-wide and document logging
+
+**What**: Workspace lint `print_stderr = "deny"`; STATE.md AD entry for tracing/snafu/color-eyre; CONTRIBUTING (PASSKEY_TPM_LOG, RUST_LOG, journald F_ fields); README troubleshooting (`PASSKEY_TPM_LOG=debug`, `journalctl -o verbose`)
+**Where**: `Cargo.toml`, `.specs/project/STATE.md`, `CONTRIBUTING.md`, `README.md`
+**Depends on**: T2, T3, T4, T5, T6, T7, T8
+**Reuses**: existing crate patterns; `design.md`
+**Requirement**: OBS-07
+
+**Tools**:
+
+- MCP: NONE
+- Skill: NONE
+
+**Done when**:
+
+- [ ] `cargo xtask clippy` passes with print_stderr denied
+- [ ] docs updated
+- [ ] `cargo xtask ci` green
+- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [ ] Test count: no fewer tests than before the task (no silent deletions)
+
+**Tests**: none
+**Gate**: quick
+
+---
