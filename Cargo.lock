@@ -909,17 +909,22 @@ dependencies = [
 name = "passkey-tpm-uvd"
 version = "0.1.0-beta.4"
 dependencies = [
+ "color-eyre",
  "futures-util",
  "nix",
  "p256",
  "passkey-tpm-core",
+ "passkey-tpm-log",
  "passkey-tpm-testkit",
  "passkey-tpm-tpm",
  "passkey-tpm-uv",
  "passkey-tpm-wire",
  "sha2",
+ "snafu",
  "tokio",
  "tokio-util",
+ "tracing",
+ "tracing-subscriber",
  "tss-esapi",
  "zbus",
 ]

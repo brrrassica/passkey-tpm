@@ -255,15 +255,7 @@ impl Broker {
         if request.len() > MAX_MSG {
             return vec![STATUS_INVALID_LENGTH];
         }
-        // Audit trail in the journal: which user asked for which CTAP command.
-        #[allow(clippy::print_stderr)]
-        {
-            eprintln!(
-                "request uid={uid} command={:#04x} len={}",
-                request.first().copied().unwrap_or(0),
-                request.len()
-            );
-        }
+        audit_request(uid, request.first().copied().unwrap_or(0), request.len());
         let username = self.users.username(uid);
         let uv_enrolled = match &username {
             Some(name) => match fprintd::has_enrolled(&self.fprintd, name).await {
@@ -271,11 +263,9 @@ impl Broker {
                 // fprintd can't be started or reached (no reader, not installed): logged so
                 // it isn't mistaken for "no fingerprints", but advertised as no built-in UV
                 // so clients fall back to the PIN instead of a UV request that must fail.
+                // Debug: without a reader this is the normal state, on every request.
                 Err(e) => {
-                    #[allow(clippy::print_stderr)]
-                    {
-                        eprintln!("fprintd unavailable for uid={uid}: {}", e.summary());
-                    }
+                    tracing::debug!(uid, error = %snafu::Report::from_error(&e), "fprintd unavailable");
                     false
                 }
             },
@@ -346,10 +336,7 @@ impl Broker {
         }
         let outcome = match Self::request_presence(caller, id, prompt).await {
             Err(e) => {
-                #[allow(clippy::print_stderr)]
-                {
-                    eprintln!("cannot ask {} for presence: {e}", caller.name);
-                }
+                tracing::warn!(caller = caller.name, error = %e, "cannot ask for presence");
                 UvOutcome::Unavailable
             }
             Ok(()) => tokio::select! {
@@ -409,10 +396,7 @@ impl Broker {
         let response = if self.sessions.is_active(uid).await {
             self.run(uid, &caller, request, cancel).await
         } else {
-            #[allow(clippy::print_stderr)]
-            {
-                eprintln!("denied uid={uid}: no active seat session");
-            }
+            tracing::warn!(uid, "denied uid={uid}: no active seat session");
             vec![STATUS_OPERATION_DENIED]
         };
         self.clear_cancel(uid, seq);
@@ -486,8 +470,51 @@ pub async fn serve(conn: &Connection, broker: Broker) -> zbus::Result<()> {
     Ok(())
 }
 
+/// Audit trail in the journal: which user asked for which CTAP command. The message text is
+/// stable: the VM end-to-end suite matches it to tell which user a request ran as.
+fn audit_request(uid: u32, command: u8, len: usize) {
+    tracing::info!(
+        uid,
+        command = format_args!("{command:#04x}"),
+        len,
+        "request uid={uid} command={command:#04x} len={len}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audit_line_is_stable() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("buffer").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        tracing::subscriber::with_default(subscriber, || super::audit_request(1000, 0x04, 1));
+        let line = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf-8");
+        assert!(
+            line.contains("request uid=1000 command=0x04 len=1 uid=1000 command=0x04 len=1"),
+            "message, then the same values as fields: {line}"
+        );
+        assert!(line.starts_with(" INFO"), "{line}");
+    }
+
     use std::time::Duration;
 
     use passkey_tpm_tpm::adapter::TpmBackend;

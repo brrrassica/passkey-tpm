@@ -18,8 +18,13 @@ passkey-tpm-core.workspace = true
 passkey-tpm-tpm.workspace = true
 passkey-tpm-uv.workspace = true
 tss-esapi.workspace = true
+color-eyre.workspace = true
+passkey-tpm-log.workspace = true
+snafu.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 passkey-tpm-testkit.workspace = true
 passkey-tpm-uv = { workspace = true, features = ["mock"] }
 passkey-tpm-wire.workspace = true
