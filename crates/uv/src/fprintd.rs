@@ -17,6 +17,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use snafu::{ResultExt, Snafu};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zbus::message::Type as MessageType;
@@ -158,6 +159,29 @@ async fn start_service(conn: &Connection) -> zbus::Result<()> {
     Ok(())
 }
 
+/// A failed step of a conversation with fprintd.
+#[derive(Debug, Snafu)]
+#[snafu(display("fprintd {step} failed"))]
+pub struct FprintdError {
+    /// The D-Bus call or reply that failed, e.g. `GetDefaultDevice` or `name reply`.
+    step: String,
+    source: zbus::Error,
+}
+
+impl FprintdError {
+    /// The failed step.
+    #[must_use]
+    pub fn step(&self) -> &str {
+        &self.step
+    }
+
+    /// One line, `<step>: <cause>`, for [`UvResult::Unavailable`] and its kin.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!("{}: {}", self.step, self.source)
+    }
+}
+
 /// Resolves the unique name currently owning [`SERVICE`].
 async fn name_owner(conn: &Connection) -> zbus::Result<String> {
     let reply = conn
@@ -177,16 +201,16 @@ async fn name_owner(conn: &Connection) -> zbus::Result<String> {
 /// fprintd is D-Bus activated and exits when idle, and `GetNameOwner` doesn't activate it.
 /// Activation is only tried when the name has no owner: the bus refuses `StartServiceByName`
 /// for a name without a `.service` file even while it is owned.
-async fn resolve_owner(conn: &Connection) -> Result<String, String> {
+async fn resolve_owner(conn: &Connection) -> Result<String, FprintdError> {
     if let Ok(owner) = name_owner(conn).await {
         return Ok(owner);
     }
-    start_service(conn)
-        .await
-        .map_err(|e| format!("StartServiceByName: {e}"))?;
-    name_owner(conn)
-        .await
-        .map_err(|e| format!("GetNameOwner: {e}"))
+    start_service(conn).await.context(FprintdSnafu {
+        step: "StartServiceByName",
+    })?;
+    name_owner(conn).await.context(FprintdSnafu {
+        step: "GetNameOwner",
+    })
 }
 
 /// Asks the manager (at the given owner) for the default device path.
@@ -246,7 +270,7 @@ async fn run_bounded(
 async fn run(conn: &Connection, username: &str, session: &mut Session) -> UvResult {
     let owner = match resolve_owner(conn).await {
         Ok(o) => o,
-        Err(e) => return UvResult::Unavailable(e),
+        Err(e) => return UvResult::Unavailable(e.summary()),
     };
     session.owner = Some(owner.clone());
 
@@ -403,7 +427,7 @@ async fn run_enroll(
 ) -> EnrollResult {
     let owner = match resolve_owner(conn).await {
         Ok(o) => o,
-        Err(e) => return EnrollResult::Unavailable(e),
+        Err(e) => return EnrollResult::Unavailable(e.summary()),
     };
     session.owner = Some(owner.clone());
 
@@ -489,10 +513,10 @@ async fn subscribe(
 ///
 /// # Errors
 ///
-/// Returns a description if fprintd can't be started or reached, or reports an error other
-/// than `NoEnrolledPrints` (which maps to `Ok(false)`). An error means UV is unavailable, not
-/// that the user has no fingerprints.
-pub async fn has_enrolled(conn: &Connection, username: &str) -> Result<bool, String> {
+/// [`FprintdError`] if fprintd can't be started or reached, or reports an error other than
+/// `NoEnrolledPrints` (which maps to `Ok(false)`). An error means UV is unavailable, not that
+/// the user has no fingerprints.
+pub async fn has_enrolled(conn: &Connection, username: &str) -> Result<bool, FprintdError> {
     enrolled_fingers(conn, username)
         .await
         .map(|fingers| !fingers.is_empty())
@@ -503,22 +527,30 @@ pub async fn has_enrolled(conn: &Connection, username: &str) -> Result<bool, Str
 ///
 /// # Errors
 ///
-/// Returns a description if fprintd can't be started or reached, or reports an error other
-/// than `NoEnrolledPrints` (which maps to an empty list).
-pub async fn enrolled_fingers(conn: &Connection, username: &str) -> Result<Vec<String>, String> {
+/// [`FprintdError`] if fprintd can't be started or reached, or reports an error other than
+/// `NoEnrolledPrints` (which maps to an empty list).
+pub async fn enrolled_fingers(
+    conn: &Connection,
+    username: &str,
+) -> Result<Vec<String>, FprintdError> {
     let owner = resolve_owner(conn).await?;
-    let device = default_device(conn, &owner)
-        .await
-        .map_err(|e| format!("GetDefaultDevice: {e}"))?;
+    let device = default_device(conn, &owner).await.context(FprintdSnafu {
+        step: "GetDefaultDevice",
+    })?;
     match call_device(conn, &owner, &device, "ListEnrolledFingers", &(username,)).await {
         Ok(reply) => reply
             .body()
             .deserialize::<Vec<String>>()
-            .map_err(|e| format!("ListEnrolledFingers reply: {e}")),
+            .context(FprintdSnafu {
+                step: "ListEnrolledFingers reply",
+            }),
         Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == ERR_NO_ENROLLED_PRINTS => {
             Ok(Vec::new())
         }
-        Err(e) => Err(format!("ListEnrolledFingers: {e}")),
+        Err(source) => Err(FprintdError {
+            step: "ListEnrolledFingers".to_owned(),
+            source,
+        }),
     }
 }
 
@@ -527,15 +559,14 @@ pub async fn enrolled_fingers(conn: &Connection, username: &str) -> Result<Vec<S
 ///
 /// # Errors
 ///
-/// Returns a description if fprintd can't be reached or has no device.
-pub async fn device_description(conn: &Connection) -> Result<String, String> {
+/// [`FprintdError`] if fprintd can't be reached or has no device. A failed
+/// `StartServiceByName` means fprintd isn't installed or can't start.
+pub async fn device_description(conn: &Connection) -> Result<String, FprintdError> {
     // fprintd is D-Bus activated and exits when idle; start it if nobody owns the name.
-    let owner = resolve_owner(conn)
-        .await
-        .map_err(|e| format!("fprintd is not installed or can't start: {e}"))?;
-    let device = default_device(conn, &owner)
-        .await
-        .map_err(|e| format!("GetDefaultDevice: {e}"))?;
+    let owner = resolve_owner(conn).await?;
+    let device = default_device(conn, &owner).await.context(FprintdSnafu {
+        step: "GetDefaultDevice",
+    })?;
     let mut parts = Vec::new();
     for property in ["name", "scan-type"] {
         let reply = conn
@@ -547,18 +578,38 @@ pub async fn device_description(conn: &Connection) -> Result<String, String> {
                 &(DEVICE_IFACE, property),
             )
             .await
-            .map_err(|e| format!("Get {property}: {e}"))?;
-        let value: zbus::OwnedVariant = reply
-            .body()
-            .deserialize()
-            .map_err(|e| format!("{property} reply: {e}"))?;
-        parts.push(String::try_from(value).map_err(|e| format!("{property}: {e}"))?);
+            .context(FprintdSnafu {
+                step: format!("Get {property}"),
+            })?;
+        let value: zbus::OwnedVariant = reply.body().deserialize().context(FprintdSnafu {
+            step: format!("{property} reply"),
+        })?;
+        parts.push(String::try_from(value).context(FprintdSnafu {
+            step: format!("{property} value"),
+        })?);
     }
     Ok(format!("{} ({})", parts[0], parts[1]))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fprintd_error_names_the_step_and_keeps_the_cause() {
+        use std::error::Error as _;
+        let e = super::FprintdError {
+            step: "GetDefaultDevice".to_owned(),
+            source: zbus::Error::Failure("No devices available".to_owned()),
+        };
+        assert_eq!(e.to_string(), "fprintd GetDefaultDevice failed");
+        assert_eq!(e.step(), "GetDefaultDevice");
+        assert!(e.source().is_some());
+        assert!(
+            e.summary().starts_with("GetDefaultDevice: ") && e.summary().contains("No devices"),
+            "{}",
+            e.summary()
+        );
+    }
+
     use super::*;
 
     #[test]

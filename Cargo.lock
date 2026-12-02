@@ -898,8 +898,10 @@ version = "0.1.0-beta.4"
 dependencies = [
  "futures-util",
  "serde",
+ "snafu",
  "tokio",
  "tokio-util",
+ "tracing",
  "zbus",
 ]
 

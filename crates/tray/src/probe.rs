@@ -27,11 +27,21 @@ async fn bounded<T>(fut: impl Future<Output = Result<T, String>>) -> Result<T, S
 
 /// fprintd's default device and the calling user's enrolled fingers.
 pub async fn reader(system: &Connection) -> Reader {
-    let name = match bounded(fprintd::device_description(system)).await {
+    let description = async {
+        fprintd::device_description(system)
+            .await
+            .map_err(|e| e.summary())
+    };
+    let name = match bounded(description).await {
         Ok(name) => name,
         Err(e) => return Reader::Missing(e),
     };
-    let enrolled = bounded(fprintd::enrolled_fingers(system, "")).await.ok();
+    let fingers = async {
+        fprintd::enrolled_fingers(system, "")
+            .await
+            .map_err(|e| e.summary())
+    };
+    let enrolled = bounded(fingers).await.ok();
     Reader::Present { name, enrolled }
 }
 

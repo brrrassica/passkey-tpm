@@ -239,7 +239,9 @@ async fn timeout() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_enrolled_fingers() {
     let f = fixture(MockFprintd::default().without_enrolled()).await;
-    assert_eq!(fprintd::has_enrolled(&f.client, USER).await, Ok(false));
+    assert!(!fprintd::has_enrolled(&f.client, USER)
+        .await
+        .expect("has_enrolled"));
     assert_eq!(f.mock.calls().list_enrolled, vec![USER.to_owned()]);
 
     // VerifyStart fails with NoEnrolledPrints; the claim is still released.
@@ -255,7 +257,9 @@ async fn no_enrolled_fingers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn has_enrolled_true() {
     let f = fixture(MockFprintd::default()).await;
-    assert_eq!(fprintd::has_enrolled(&f.client, USER).await, Ok(true));
+    assert!(fprintd::has_enrolled(&f.client, USER)
+        .await
+        .expect("has_enrolled"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -276,8 +280,7 @@ async fn no_fprintd_is_unavailable() {
     );
     let r = fprintd::has_enrolled(&client, USER).await;
     assert!(
-        r.as_ref()
-            .is_err_and(|e| e.starts_with("StartServiceByName: ")),
+        r.as_ref().is_err_and(|e| e.step() == "StartServiceByName"),
         "{r:?}"
     );
 }
@@ -431,7 +434,9 @@ async fn idle_fprintd_is_activated_for_has_enrolled() {
         !name_has_owner(&client).await,
         "fprintd must not be running"
     );
-    assert_eq!(fprintd::has_enrolled(&client, USER).await, Ok(true));
+    assert!(fprintd::has_enrolled(&client, USER)
+        .await
+        .expect("has_enrolled"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

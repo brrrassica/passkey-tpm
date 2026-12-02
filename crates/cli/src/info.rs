@@ -176,13 +176,13 @@ fn fprintd_line() -> String {
         };
         let device = match passkey_tpm_uv::fprintd::device_description(&conn).await {
             Ok(device) => device,
-            Err(e) => return format!("no usable device ({e})"),
+            Err(e) => return format!("no usable device ({})", e.summary()),
         };
         let enrolled = match std::env::var("USER") {
             Ok(user) => match passkey_tpm_uv::fprintd::has_enrolled(&conn, &user).await {
                 Ok(true) => "yes".to_owned(),
                 Ok(false) => "no".to_owned(),
-                Err(e) => format!("unknown ({e})"),
+                Err(e) => format!("unknown ({})", e.summary()),
             },
             Err(_) => "unknown".to_owned(),
         };

@@ -274,7 +274,7 @@ impl Broker {
                 Err(e) => {
                     #[allow(clippy::print_stderr)]
                     {
-                        eprintln!("fprintd unavailable for uid={uid}: {e}");
+                        eprintln!("fprintd unavailable for uid={uid}: {}", e.summary());
                     }
                     false
                 }

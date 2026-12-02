@@ -80,10 +80,7 @@ impl SessionPolicy for Logind {
                 Ok(active) => active,
                 Err(e) => {
                     // Fail closed: without logind we can't tell who is at the seat.
-                    #[allow(clippy::print_stderr)]
-                    {
-                        eprintln!("logind session check failed for uid={uid}: {e}");
-                    }
+                    tracing::warn!(uid, error = %e, "logind session check failed");
                     false
                 }
             }
