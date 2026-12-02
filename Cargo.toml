@@ -18,6 +18,7 @@ authors = ["Davi Henrique"]
 # Internal crates.
 passkey-tpm-core = { path = "crates/core" }
 passkey-tpm-desktop = { path = "crates/desktop" }
+passkey-tpm-log = { path = "crates/log" }
 passkey-tpm-testkit = { path = "crates/testkit" }
 passkey-tpm-tpm = { path = "crates/tpm" }
 passkey-tpm-transport-uhid = { path = "crates/transport-uhid" }
@@ -28,6 +29,7 @@ passkey-tpm-wire = { path = "crates/wire" }
 aes = "0.9"
 argon2 = { version = "0.6", default-features = false }
 cbc = "0.2"
+color-eyre = "0.6.5"
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 hkdf = "0.13"
@@ -38,9 +40,14 @@ p256 = { version = "0.14", default-features = false }
 proptest = { version = "1.12", default-features = false }
 serde = { version = "1", default-features = false }
 sha2 = "0.11"
+snafu = "0.9.2"
 tokio = "1.54"
 tokio-util = "0.7"
 toml = { version = "1", default-features = false }
+tracing = "0.1.41"
+tracing-error = "0.2.1"
+tracing-journald = "0.3.2"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "registry"] }
 tss-esapi = "7.7"
 # Exact pin: must match the Verus release in tools/verus.toml.
 vstd = "=0.0.0-2026-09-20-0158"

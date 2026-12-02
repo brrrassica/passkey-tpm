@@ -1,0 +1,20 @@
+[package]
+name = "passkey-tpm-log"
+description = "Logging and error-report setup shared by the passkey-tpm binaries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+color-eyre.workspace = true
+tracing.workspace = true
+tracing-error.workspace = true
+tracing-journald.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
