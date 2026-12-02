@@ -144,6 +144,13 @@
 **Trade-off:** no use from seatless sessions (SSH); requires logind.
 **Impact:** `passkey_tpm_uv::seat`; `Broker::new` takes a `SessionPolicy`; VM scenarios log users in on VTs and switch with `chvt`.
 
+### AD-024: tracing for logs, snafu for errors, color-eyre for reports (2026-12-02)
+
+**Decision:** Every binary installs `passkey-tpm-log` first: one `tracing` subscriber (filter `PASSKEY_TPM_LOG`, then `RUST_LOG`, then the binary's default; journald with structured `F_*` fields when stderr is the service's journal stream, stderr `fmt` otherwise, ANSI only on a terminal) and the `color-eyre` hook (no colours off a terminal, no env-var section). OS-side crates (tpm, uv, uvd, agent, cli, tray, transport-uhid) use `snafu` error types with context (path, uid, D-Bus step); `core` and `wire` keep their verified, portable error enums (AD-008, AD-015). The TPM adapter logs an error's cause chain before turning it into a CTAP status (`tpm_error`). `clippy::print_stderr` is denied workspace-wide. Spec: `.specs/features/observability-errors/`.
+**Reason:** The TPM-replacement incident (CPU swap, 2026-12-02) showed only `CTAP2_ERR_NO_CREDENTIALS` in the browser and nothing in the journal; the cause (`SrkMismatch`) took code reading to find. String errors and `map_err(|_| …)` dropped the causes.
+**Trade-off:** Six more dependencies (tracing, tracing-subscriber, tracing-journald, tracing-error, color-eyre, snafu); no new duplicate versions. The uvd audit line keeps its exact text for the VM suite, so the fmt output repeats uid/command/len as fields.
+**Impact:** New crate `passkey-tpm-log`; `FprintdError`, `CliError`, `UhidError`, `DialogError`/`PinError`/`NewPinError`, `tpm::Error::StateFile`.
+
 ### AD-023: zbus 6 everywhere; own Notifications and StatusNotifierItem code (2026-11-04)
 
 **Decision:** All crates use zbus 6, declared once in `[workspace.dependencies]` like every other dependency. `notify-rust` and `ksni` are replaced by `passkey-tpm-desktop`: a Notifications client (`notify`) and a StatusNotifierItem + flat `com.canonical.dbusmenu` server (`tray`), both on zbus 6. `deny.toml` has no ignored advisories, no license exceptions, and denies duplicate crate versions (one reasoned skip: `syn` 2, used by tss-esapi 7.7's derives and the pinned vstd).

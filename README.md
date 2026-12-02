@@ -124,9 +124,15 @@ all of *your* passkeys and your PIN; it doesn't affect other users.
 | Not sure what's wrong | Hover the tray icon, or `passkey-tpm info` checks the TPM, `/dev/uhid`, fprintd and both services |
 | "TPM not available" | `passkey-tpm tpm status`; enable the TPM / fTPM / PTT in the firmware settings |
 | PIN locked or TPM lockout | wait for the TPM lockout to expire (usually minutes to hours), or reset the security key |
+| Every passkey fails after a CPU, motherboard or firmware change, or a TPM clear | `sudo passkey-tpm tpm status` warns about users whose state belongs to the old TPM; reset the security key in the browser, or `sudo systemctl stop passkey-tpm-uvd && sudo passkey-tpm user remove --uid <uid>`, then register your passkeys again |
 
 Logs: `journalctl -u passkey-tpm-uvd` (system service) and
-`journalctl --user -u passkey-tpm-agent` (your session).
+`journalctl --user -u passkey-tpm-agent` (your session); `-o verbose` also shows the
+structured fields (`F_UID`, `F_COMMAND`, `F_ERROR`, ...). For more detail, set
+`PASSKEY_TPM_LOG` (same syntax as `RUST_LOG`, e.g. `debug` or
+`passkey_tpm_agent=debug`) with `systemctl edit passkey-tpm-uvd` or
+`systemctl --user edit passkey-tpm-agent` (`[Service]` + `Environment=PASSKEY_TPM_LOG=debug`),
+then restart the service.
 
 ### Reporting a problem or missing support
 

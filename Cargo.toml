@@ -82,4 +82,7 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 print_stdout = "warn"
+# Diagnostics go through `tracing` (passkey-tpm-log); allowed only where stderr is the UI
+# (xtask, tests, the mock-fprintd example).
+print_stderr = "deny"
 mem_forget = "deny"

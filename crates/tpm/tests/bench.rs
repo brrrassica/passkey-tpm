@@ -3,6 +3,7 @@
 //! Uses a private swtpm by default. To measure real hardware set
 //! `PASSKEY_TPM_BENCH_TCTI=device:/dev/tpmrm0`: this reuses (or creates) the standard SRK at
 //! 0x81000001 and defines, then removes, one NV index.
+#![allow(clippy::print_stderr)] // reports measurements to the test output
 
 mod support;
 

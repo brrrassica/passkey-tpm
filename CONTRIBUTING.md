@@ -22,6 +22,23 @@ browser / libfido2 / pam_u2f ──▶ passkey-tpm-agent (per user: uhid, prompt
 | `passkey-tpm-provider-dbus` | broker D-Bus interface |
 | `passkey-tpm-uvd` / `-agent` / `-cli` | broker, session agent, admin CLI |
 | `passkey-tpm-testkit` | swtpm and fake-fprintd fixtures |
+| `passkey-tpm-log` | logging and error-report setup shared by the binaries |
+
+### Logging and errors
+
+- Log with `tracing` macros and fields (`tracing::warn!(uid, error = %e, "…")`), never
+  `eprintln!` (`clippy::print_stderr` is denied). Binaries call `passkey_tpm_log::init` first.
+  `PASSKEY_TPM_LOG` (then `RUST_LOG`) sets the filter; under systemd, events go to journald
+  with `F_`-prefixed fields.
+- Errors in OS-side crates are `snafu` enums with context: the file, uid or D-Bus step the
+  operation was acting on, and the cause as `source`. No `Result<_, String>`; render a chain
+  with `snafu::Report` (libraries) or return `color_eyre::Result` from `main`.
+- `passkey-tpm-core` and `passkey-tpm-wire` keep their own error enums: they are verified and
+  OS-independent, and CTAP status bytes are protocol, not errors to wrap.
+- At the `TpmOps` boundary, map with `passkey_tpm_tpm::tpm_error`, which logs the cause chain
+  before it becomes a CTAP status.
+- The broker's `request uid=N command=0x.. len=N` audit message is matched by the VM suite;
+  keep its text.
 
 ## Checks
 

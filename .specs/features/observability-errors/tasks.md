@@ -2,7 +2,7 @@
 
 **Design**: `.specs/features/observability-errors/design.md`
 **Spec**: `.specs/features/observability-errors/spec.md` (decisions: `context.md`)
-**Status**: Approved
+**Status**: Done (2026-12-02, implemented inline; commits 3a0e26b..)
 
 ---
 
@@ -49,12 +49,12 @@ T2..T8 → T9
 
 **Done when**:
 
-- [ ] `filter_directive` unit tests: PASSKEY_TPM_LOG over RUST_LOG over `info`; invalid directive gives `info` plus one warning
-- [ ] `is_journal_stream` unit tests: match, dev/ino mismatch, malformed, absent
-- [ ] calling `init` twice does not panic
-- [ ] `cargo xtask deny` passes
-- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
-- [ ] Test count: no fewer tests than before the task (no silent deletions)
+- [x] `filter_directive` unit tests: PASSKEY_TPM_LOG over RUST_LOG over `info`; invalid directive gives `info` plus one warning
+- [x] `is_journal_stream` unit tests: match, dev/ino mismatch, malformed, absent
+- [x] calling `init` twice does not panic
+- [x] `cargo xtask deny` passes
+- [x] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [x] Test count: no fewer tests than before the task (no silent deletions)
 
 **Tests**: unit
 **Gate**: quick
@@ -76,12 +76,12 @@ T2..T8 → T9
 
 **Done when**:
 
-- [ ] No hand-written Display/Error impl remains in crates/tpm/src
-- [ ] `to_tpm_error` mapping unchanged; all existing tpm tests green
-- [ ] unit test: `StateFile` Display names the path and `source()` is the io::Error
-- [ ] swtpm test `state_from_a_replaced_tpm_is_reported_and_reset` also captures a warn event naming SrkMismatch (thread-local subscriber with an in-memory writer)
-- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
-- [ ] Test count: no fewer tests than before the task (no silent deletions)
+- [x] No hand-written Display/Error impl remains in crates/tpm/src
+- [x] `to_tpm_error` mapping unchanged; all existing tpm tests green
+- [x] unit test: `StateFile` Display names the path and `source()` is the io::Error
+- [x] swtpm test `state_from_a_replaced_tpm_is_reported_and_reset` also captures a warn event naming SrkMismatch (thread-local subscriber with an in-memory writer)
+- [x] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [x] Test count: no fewer tests than before the task (no silent deletions)
 
 **Tests**: unit, integration (swtpm)
 **Gate**: quick
@@ -103,10 +103,10 @@ T2..T8 → T9
 
 **Done when**:
 
-- [ ] No `Result<_, String>` or prints remain in crates/uv/src
-- [ ] uv tests green; unit test for the new error Display
-- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
-- [ ] Test count: no fewer tests than before the task (no silent deletions)
+- [x] No `Result<_, String>` or prints remain in crates/uv/src
+- [x] uv tests green; unit test for the new error Display
+- [x] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [x] Test count: no fewer tests than before the task (no silent deletions)
 
 **Tests**: unit
 **Gate**: quick
@@ -128,11 +128,11 @@ T2..T8 → T9
 
 **Done when**:
 
-- [ ] No eprintln/println remain in crates/uvd/src
-- [ ] unit test: captured audit event message is exactly `request uid=1000 command=0x04 len=1` and has the three fields
-- [ ] uvd tests green
-- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
-- [ ] Test count: no fewer tests than before the task (no silent deletions)
+- [x] No eprintln/println remain in crates/uvd/src
+- [x] unit test: captured audit event message is exactly `request uid=1000 command=0x04 len=1` and has the three fields
+- [x] uvd tests green
+- [x] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [x] Test count: no fewer tests than before the task (no silent deletions)
 
 **Tests**: unit
 **Gate**: quick
@@ -154,10 +154,10 @@ T2..T8 → T9
 
 **Done when**:
 
-- [ ] No eprintln/println remain in crates/agent/src
-- [ ] agent tests green
-- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
-- [ ] Test count: no fewer tests than before the task (no silent deletions)
+- [x] No eprintln/println remain in crates/agent/src
+- [x] agent tests green
+- [x] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [x] Test count: no fewer tests than before the task (no silent deletions)
 
 **Tests**: unit
 **Gate**: quick
@@ -179,12 +179,12 @@ T2..T8 → T9
 
 **Done when**:
 
-- [ ] No `Result<_, String>` remains in crates/cli/src
-- [ ] unit test: `remove_user` error names the state path
-- [ ] running the binary with `user remove --uid 1 --state-dir /nonexistent --force` piped through `cat` prints no ANSI escapes and the chain names the path
-- [ ] cli tests green
-- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
-- [ ] Test count: no fewer tests than before the task (no silent deletions)
+- [x] No `Result<_, String>` remains in crates/cli/src
+- [x] unit test: `remove_user` error names the state path
+- [x] running the binary with `user remove --uid 1 --state-dir /nonexistent --force` piped through `cat` prints no ANSI escapes and the chain names the path
+- [x] cli tests green
+- [x] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [x] Test count: no fewer tests than before the task (no silent deletions)
 
 **Tests**: unit
 **Gate**: quick
@@ -206,10 +206,10 @@ T2..T8 → T9
 
 **Done when**:
 
-- [ ] No `Result<_, String>`, hand-written Display impls or prints remain in crates/tray/src
-- [ ] tray tests green
-- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
-- [ ] Test count: no fewer tests than before the task (no silent deletions)
+- [x] No `Result<_, String>`, hand-written Display impls or prints remain in crates/tray/src
+- [x] tray tests green
+- [x] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [x] Test count: no fewer tests than before the task (no silent deletions)
 
 **Tests**: unit
 **Gate**: quick
@@ -231,10 +231,10 @@ T2..T8 → T9
 
 **Done when**:
 
-- [ ] encode rejects a too-long field with an error naming the field
-- [ ] transport-uhid tests green
-- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
-- [ ] Test count: no fewer tests than before the task (no silent deletions)
+- [x] encode rejects a too-long field with an error naming the field
+- [x] transport-uhid tests green
+- [x] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [x] Test count: no fewer tests than before the task (no silent deletions)
 
 **Tests**: unit
 **Gate**: quick
@@ -256,11 +256,11 @@ T2..T8 → T9
 
 **Done when**:
 
-- [ ] `cargo xtask clippy` passes with print_stderr denied
-- [ ] docs updated
-- [ ] `cargo xtask ci` green
-- [ ] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
-- [ ] Test count: no fewer tests than before the task (no silent deletions)
+- [x] `cargo xtask clippy` passes with print_stderr denied
+- [x] docs updated
+- [x] `cargo xtask ci` green
+- [x] Gate check passes: `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test`
+- [x] Test count: no fewer tests than before the task (no silent deletions)
 
 **Tests**: none
 **Gate**: quick

@@ -1,5 +1,6 @@
 //! Credential creation, gated signing and hmac-secret against swtpm, including the bypass
 //! attempts each TPM requirement rules out.
+#![allow(clippy::print_stderr)] // reports measurements to the test output
 
 mod support;
 
