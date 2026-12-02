@@ -20,6 +20,9 @@ tss-esapi.workspace = true
 passkey-tpm-uv.workspace = true
 zbus.workspace = true
 tokio = { workspace = true, features = ["rt"] }
+color-eyre.workspace = true
+passkey-tpm-log.workspace = true
+snafu.workspace = true
 
 [dev-dependencies]
 passkey-tpm-core.workspace = true

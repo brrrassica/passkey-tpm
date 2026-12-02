@@ -792,12 +792,15 @@ dependencies = [
 name = "passkey-tpm-cli"
 version = "0.1.0-beta.4"
 dependencies = [
+ "color-eyre",
  "passkey-tpm-core",
+ "passkey-tpm-log",
  "passkey-tpm-testkit",
  "passkey-tpm-tpm",
  "passkey-tpm-uv",
  "passkey-tpm-uvd",
  "passkey-tpm-wire",
+ "snafu",
  "tokio",
  "tss-esapi",
  "zbus",

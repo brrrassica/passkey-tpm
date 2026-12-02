@@ -8,7 +8,6 @@
 //!                                                 remove a user's gates and state
 //! ```
 //! `PASSKEY_TPM_TCTI` selects the TPM (default `device:/dev/tpmrm0`).
-#![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod info;
 
@@ -18,7 +17,8 @@ use std::str::FromStr;
 
 use passkey_tpm_tpm::adapter::GATES_FILE;
 use passkey_tpm_tpm::{gates, health, nvgate, srk};
-use passkey_tpm_wire::gatestore::GateStore;
+use passkey_tpm_wire::gatestore::{DecodeError, GateStore};
+use snafu::{ResultExt, Snafu};
 use tss_esapi::tcti_ldr::TctiNameConf;
 use tss_esapi::Context;
 
@@ -31,6 +31,58 @@ const USAGE: &str = "usage:
 /// Well-known name of the broker (`passkey_tpm_uvd::BUS_NAME`, checked by a test).
 const BROKER_BUS_NAME: &str = "io.github.dangerousplay.PasskeyTpm1";
 
+/// Why a `passkey-tpm` command failed.
+#[derive(Debug, Snafu)]
+enum CliError {
+    #[snafu(display("{message}"))]
+    Usage { message: String },
+    #[snafu(display("invalid PASSKEY_TPM_TCTI {value:?}"))]
+    Tcti {
+        value: String,
+        source: tss_esapi::Error,
+    },
+    #[snafu(display("cannot open the TPM"))]
+    OpenTpm { source: tss_esapi::Error },
+    #[snafu(display("cannot list the TPM's NV indexes"))]
+    NvIndexes { source: tss_esapi::Error },
+    #[snafu(display("the TPM answered the handle query with other data"))]
+    CapabilityData,
+    #[snafu(display("cannot read the dictionary-attack state"))]
+    DaStatus { source: passkey_tpm_tpm::Error },
+    #[snafu(display("cannot start the async runtime"))]
+    Runtime { source: std::io::Error },
+    #[snafu(display("cannot ask the system bus"))]
+    Bus { source: zbus::Error },
+    #[snafu(display(
+        "passkey-tpm-uvd is running and caches user state; stop it first \
+         (systemctl stop passkey-tpm-uvd), or pass --force"
+    ))]
+    BrokerRunning,
+    #[snafu(display(
+        "cannot tell whether passkey-tpm-uvd is running; make sure it is stopped and pass --force"
+    ))]
+    BrokerUnknown { source: Box<CliError> },
+    #[snafu(display("cannot read {}", path.display()))]
+    ReadState {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[snafu(display("corrupt {}: {reason:?}", path.display()))]
+    DecodeState { path: PathBuf, reason: DecodeError },
+    #[snafu(display("cannot check the SRK"))]
+    CheckSrk { source: passkey_tpm_tpm::Error },
+    #[snafu(display("cannot remove user {uid}'s gates from the TPM"))]
+    RemoveGates {
+        uid: u32,
+        source: passkey_tpm_tpm::Error,
+    },
+    #[snafu(display("cannot remove {}", path.display()))]
+    RemoveState {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
 /// Package version and target, e.g. `0.1.0 (x86_64-linux)`.
 fn version() -> String {
     format!(
@@ -41,15 +93,15 @@ fn version() -> String {
     )
 }
 
-fn context() -> Result<Context, String> {
-    let tcti =
+fn context() -> Result<Context, CliError> {
+    let value =
         std::env::var("PASSKEY_TPM_TCTI").unwrap_or_else(|_| "device:/dev/tpmrm0".to_owned());
-    let tcti =
-        TctiNameConf::from_str(&tcti).map_err(|e| format!("invalid PASSKEY_TPM_TCTI: {e}"))?;
-    Context::new(tcti).map_err(|e| format!("cannot open TPM: {e}"))
+    let tcti = TctiNameConf::from_str(&value).context(TctiSnafu { value })?;
+    Context::new(tcti).context(OpenTpmSnafu)
 }
 
-fn tpm_status() -> Result<(), String> {
+#[allow(clippy::print_stdout)] // the command's output
+fn tpm_status() -> Result<(), CliError> {
     let mut ctx = context()?;
     match srk::open(&mut ctx) {
         Ok(s) => println!(
@@ -70,7 +122,7 @@ fn tpm_status() -> Result<(), String> {
             println!("{}", stale_user_warning(uid));
         }
     }
-    let da = health::da_status(&mut ctx).map_err(|e| e.to_string())?;
+    let da = health::da_status(&mut ctx).context(DaStatusSnafu)?;
     println!(
         "dictionary-attack: {} of {} failures, recovery {} s, in lockout: {}",
         da.failed_tries, da.max_tries, da.recovery_interval_s, da.in_lockout
@@ -100,16 +152,16 @@ fn stale_user_warning(uid: u32) -> String {
 }
 
 /// NV indexes defined in passkey-tpm's allocation range.
-fn nv_indexes(ctx: &mut Context) -> Result<Vec<u32>, String> {
+fn nv_indexes(ctx: &mut Context) -> Result<Vec<u32>, CliError> {
     use tss_esapi::constants::CapabilityType;
     use tss_esapi::structures::CapabilityData;
     let (data, _) = ctx
         .execute_without_session(|ctx| {
             ctx.get_capability(CapabilityType::Handles, nvgate::NV_BASE, 1024)
         })
-        .map_err(|e| e.to_string())?;
+        .context(NvIndexesSnafu)?;
     let CapabilityData::Handles(list) = data else {
-        return Err("unexpected capability data".into());
+        return CapabilityDataSnafu.fail();
     };
     Ok(list
         .iter()
@@ -119,24 +171,23 @@ fn nv_indexes(ctx: &mut Context) -> Result<Vec<u32>, String> {
 }
 
 /// Whether the broker currently owns its name on the bus `conn`.
-async fn broker_running(conn: &zbus::Connection) -> Result<bool, String> {
-    let dbus = zbus::fdo::DBusProxy::new(conn)
+async fn broker_running(conn: &zbus::Connection) -> Result<bool, CliError> {
+    let dbus = zbus::fdo::DBusProxy::new(conn).await.context(BusSnafu)?;
+    let name = zbus::names::BusName::try_from(BROKER_BUS_NAME).context(BusSnafu)?;
+    dbus.name_has_owner(name)
         .await
-        .map_err(|e| e.to_string())?;
-    let name = zbus::names::BusName::try_from(BROKER_BUS_NAME).map_err(|e| e.to_string())?;
-    dbus.name_has_owner(name).await.map_err(|e| e.to_string())
+        .map_err(zbus::Error::from)
+        .context(BusSnafu)
 }
 
 /// Asks the system bus whether passkey-tpm-uvd is running.
-fn system_broker_running() -> Result<bool, String> {
+fn system_broker_running() -> Result<bool, CliError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("cannot start runtime: {e}"))?;
+        .context(RuntimeSnafu)?;
     runtime.block_on(async {
-        let conn = zbus::Connection::system()
-            .await
-            .map_err(|e| format!("system bus unavailable: {e}"))?;
+        let conn = zbus::Connection::system().await.context(BusSnafu)?;
         broker_running(&conn).await
     })
 }
@@ -144,25 +195,27 @@ fn system_broker_running() -> Result<bool, String> {
 /// `user remove` must not run under the broker (HARD-18): uvd caches each user's
 /// `GateStore` in memory and would keep serving the user from the removed gates' stale
 /// copy. An unknown answer counts as running.
-fn refuse_while_broker_runs(running: Result<bool, String>, force: bool) -> Result<(), String> {
+fn refuse_while_broker_runs(running: Result<bool, CliError>, force: bool) -> Result<(), CliError> {
     if force {
         return Ok(());
     }
     match running {
         Ok(false) => Ok(()),
-        Ok(true) => Err(
-            "passkey-tpm-uvd is running and caches user state; stop it first \
-             (systemctl stop passkey-tpm-uvd), or pass --force"
-                .to_owned(),
-        ),
-        Err(e) => Err(format!(
-            "cannot tell whether passkey-tpm-uvd is running ({e}); make sure it is stopped \
-             and pass --force"
-        )),
+        Ok(true) => BrokerRunningSnafu.fail(),
+        Err(e) => Err(CliError::BrokerUnknown {
+            source: Box::new(e),
+        }),
     }
 }
 
-fn user_remove(args: &[String]) -> Result<(), String> {
+fn usage(message: impl Into<String>) -> CliError {
+    CliError::Usage {
+        message: message.into(),
+    }
+}
+
+#[allow(clippy::print_stdout)] // the command's output
+fn user_remove(args: &[String]) -> Result<(), CliError> {
     let mut uid = None;
     let mut force = false;
     let mut state_dir = PathBuf::from(STATE_DIR);
@@ -174,13 +227,13 @@ fn user_remove(args: &[String]) -> Result<(), String> {
                 state_dir = it
                     .next()
                     .map(PathBuf::from)
-                    .ok_or("--state-dir needs a value")?;
+                    .ok_or_else(|| usage("--state-dir needs a value"))?;
             }
             "--force" => force = true,
-            other => return Err(format!("unexpected argument `{other}`")),
+            other => return Err(usage(format!("unexpected argument `{other}`\n{USAGE}"))),
         }
     }
-    let uid = uid.ok_or("--uid N is required")?;
+    let uid = uid.ok_or_else(|| usage("--uid N is required"))?;
     let running = if force {
         Ok(false)
     } else {
@@ -195,17 +248,17 @@ fn user_remove(args: &[String]) -> Result<(), String> {
 /// Removes `uid`'s gates from the TPM and their state from `state_dir`; returns what was
 /// removed. State from a TPM that was cleared or replaced only has its files removed: its
 /// gates went with that TPM, and the indexes it lists may since belong to another user.
-fn remove_user(ctx: &mut Context, state_dir: &Path, uid: u32) -> Result<String, String> {
+fn remove_user(ctx: &mut Context, state_dir: &Path, uid: u32) -> Result<String, CliError> {
     let dir = state_dir.join(uid.to_string());
-    let bytes = std::fs::read(dir.join(GATES_FILE))
-        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-    let store = GateStore::decode(&bytes).map_err(|e| format!("corrupt gates.v1: {e:?}"))?;
-    let here =
-        health::created_here(ctx, &store).map_err(|e| format!("cannot check the SRK: {e}"))?;
+    let path = dir.join(GATES_FILE);
+    let bytes = std::fs::read(&path).context(ReadStateSnafu { path: &path })?;
+    let store =
+        GateStore::decode(&bytes).map_err(|reason| CliError::DecodeState { path, reason })?;
+    let here = health::created_here(ctx, &store).context(CheckSrkSnafu)?;
     if here {
-        gates::remove(ctx, &store).map_err(|e| format!("cannot remove gates: {e}"))?;
+        gates::remove(ctx, &store).context(RemoveGatesSnafu { uid })?;
     }
-    std::fs::remove_dir_all(&dir).map_err(|e| format!("cannot remove {}: {e}", dir.display()))?;
+    std::fs::remove_dir_all(&dir).context(RemoveStateSnafu { path: &dir })?;
     Ok(if here {
         format!(
             "removed user {uid}: gates {:#x}, {:#x}, {:#x}",
@@ -218,7 +271,10 @@ fn remove_user(ctx: &mut Context, state_dir: &Path, uid: u32) -> Result<String, 
     })
 }
 
-fn main() -> ExitCode {
+#[allow(clippy::print_stdout)] // the commands' output
+fn main() -> color_eyre::Result<ExitCode> {
+    // Diagnostics only: the commands' output goes to stdout. Quiet unless something is wrong.
+    passkey_tpm_log::init("passkey-tpm", "warn");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args
         .iter()
@@ -236,22 +292,17 @@ fn main() -> ExitCode {
         }
         ["tpm", "status"] => tpm_status(),
         ["user", "remove", ..] => user_remove(args.get(2..).unwrap_or_default()),
-        _ => Err(USAGE.to_owned()),
+        _ => Err(usage(USAGE)),
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::FAILURE
-        }
-    }
+    result?;
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
 mod tests {
     use passkey_tpm_testkit::bus::PrivateBus;
 
-    use super::{broker_running, refuse_while_broker_runs, remove_user, BROKER_BUS_NAME};
+    use super::{broker_running, refuse_while_broker_runs, remove_user, CliError, BROKER_BUS_NAME};
 
     #[test]
     fn bus_name_matches_the_broker() {
@@ -262,17 +313,17 @@ mod tests {
     async fn detects_a_running_broker_by_its_bus_name() {
         let bus = PrivateBus::start();
         let cli = bus.connect().await;
-        assert_eq!(broker_running(&cli).await, Ok(false));
+        assert!(!broker_running(&cli).await.expect("ask the bus"));
         let broker = bus.connect().await;
         broker
             .request_name(BROKER_BUS_NAME)
             .await
             .expect("own name");
-        assert_eq!(broker_running(&cli).await, Ok(true));
+        assert!(broker_running(&cli).await.expect("ask the bus"));
         drop(broker);
         // The bus drops the name with the connection; give it a moment.
         for _ in 0..50 {
-            if broker_running(&cli).await == Ok(false) {
+            if matches!(broker_running(&cli).await, Ok(false)) {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -284,16 +335,26 @@ mod tests {
     fn user_remove_is_refused_while_the_broker_runs_unless_forced() {
         // HARD-18: uvd caches each user's GateStore, so removing a user under it leaves
         // stale gates in memory.
-        let refused = refuse_while_broker_runs(Ok(true), false).unwrap_err();
+        let no_bus = || {
+            Err(CliError::Bus {
+                source: zbus::Error::Failure("no bus".into()),
+            })
+        };
+        let refused = refuse_while_broker_runs(Ok(true), false)
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("passkey-tpm-uvd"), "{refused}");
         assert!(refused.contains("--force"), "{refused}");
-        assert_eq!(refuse_while_broker_runs(Ok(true), true), Ok(()));
-        assert_eq!(refuse_while_broker_runs(Ok(false), false), Ok(()));
+        assert!(refuse_while_broker_runs(Ok(true), true).is_ok());
+        assert!(refuse_while_broker_runs(Ok(false), false).is_ok());
         assert!(
-            refuse_while_broker_runs(Err("no bus".into()), false).is_err(),
+            matches!(
+                refuse_while_broker_runs(no_bus(), false),
+                Err(CliError::BrokerUnknown { .. })
+            ),
             "unknown counts as running"
         );
-        assert_eq!(refuse_while_broker_runs(Err("no bus".into()), true), Ok(()));
+        assert!(refuse_while_broker_runs(no_bus(), true).is_ok());
     }
 
     /// `user remove` of state from a replaced TPM removes the files only: the indexes that
@@ -327,5 +388,22 @@ mod tests {
         let message = remove_user(&mut tpm.context(), &dir, 1001).expect("remove bob");
         assert!(message.contains("gates"), "{message}");
         std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::{remove_user, CliError};
+
+    #[test]
+    fn remove_user_names_the_missing_state_file() {
+        let mut ctx = passkey_tpm_testkit::swtpm::Swtpm::start().context();
+        let dir = std::path::Path::new("/nonexistent/passkey-tpm");
+        let e = remove_user(&mut ctx, dir, 1000).unwrap_err();
+        assert!(matches!(e, CliError::ReadState { .. }), "{e:?}");
+        assert_eq!(
+            e.to_string(),
+            "cannot read /nonexistent/passkey-tpm/1000/gates.v1"
+        );
     }
 }
