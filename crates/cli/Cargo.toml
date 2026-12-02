@@ -22,6 +22,7 @@ zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 tokio = { version = "1.53", features = ["rt"] }
 
 [dev-dependencies]
+passkey-tpm-core = { path = "../core" }
 passkey-tpm-testkit = { path = "../testkit" }
 passkey-tpm-uvd = { path = "../uvd" }
 tokio = { version = "1.53", features = ["rt", "macros", "time"] }

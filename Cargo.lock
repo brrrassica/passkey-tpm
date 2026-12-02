@@ -983,6 +983,7 @@ dependencies = [
 name = "passkey-tpm-cli"
 version = "0.1.0-brrr1"
 dependencies = [
+ "passkey-tpm-core",
  "passkey-tpm-testkit",
  "passkey-tpm-tpm",
  "passkey-tpm-uv",

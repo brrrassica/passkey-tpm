@@ -41,9 +41,12 @@ async fn main() -> ExitCode {
     };
 
     // Fail early if the TPM is unreachable, then hand the context to the worker thread.
-    if let Err(e) = Context::new(tcti.clone()) {
-        eprintln!("cannot open TPM: {e}");
-        return ExitCode::FAILURE;
+    match Context::new(tcti.clone()) {
+        Ok(mut ctx) => report_stale_users(&mut ctx, &state_dir),
+        Err(e) => {
+            eprintln!("cannot open TPM: {e}");
+            return ExitCode::FAILURE;
+        }
     }
     let worker = match TpmWorker::spawn(move || {
         let ctx = Context::new(tcti).unwrap_or_else(|e| {
@@ -89,5 +92,22 @@ async fn main() -> ExitCode {
             eprintln!("TPM worker thread died; exiting");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Logs the users whose state was created on a TPM that was cleared or replaced: every
+/// request of theirs that needs the TPM fails (CTAP2_ERR_NO_CREDENTIALS) until it's reset.
+fn report_stale_users(ctx: &mut Context, state_dir: &std::path::Path) {
+    match passkey_tpm_tpm::health::stale_users(ctx, state_dir) {
+        Ok(stale) => {
+            for uid in stale {
+                eprintln!(
+                    "user {uid}: state from a TPM that was cleared or replaced (a firmware TPM \
+                     is replaced with the CPU); their passkeys and PIN can't be used. Reset the \
+                     security key in the browser or run `passkey-tpm user remove --uid {uid}`"
+                );
+            }
+        }
+        Err(e) => eprintln!("cannot check the users' state against the TPM: {e}"),
     }
 }
