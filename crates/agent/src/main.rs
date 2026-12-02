@@ -20,7 +20,7 @@ use passkey_tpm_agent::{Effect, Hid};
 use passkey_tpm_core::ctap2::Gesture;
 use passkey_tpm_desktop::notify::{Answer, Notification, Notifier};
 use passkey_tpm_transport_uhid::{
-    fido_device_params, DeviceParams, UhidDevice, UhidEvent, UhidWriter,
+    fido_device_params, DeviceParams, UhidDevice, UhidError, UhidEvent, UhidWriter,
 };
 use passkey_tpm_uv::seat::{self, Logind, SessionPolicy};
 use tokio::sync::mpsc;
@@ -358,7 +358,7 @@ fn device_params(uid: u32) -> DeviceParams {
 fn open_device(
     params: &DeviceParams,
     tx: &mpsc::UnboundedSender<Input>,
-) -> std::io::Result<UhidWriter> {
+) -> Result<UhidWriter, UhidError> {
     let mut device = UhidDevice::create(params)?;
     let writer = device.try_clone_writer()?;
     let reader_tx = tx.clone();
@@ -370,7 +370,7 @@ fn open_device(
                 }
             }
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            Err(e @ UhidError::Malformed { .. }) => {
                 tracing::debug!(error = %e, "ignoring uhid event");
             }
             Err(e) => {

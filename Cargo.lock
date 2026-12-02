@@ -878,6 +878,9 @@ dependencies = [
 [[package]]
 name = "passkey-tpm-transport-uhid"
 version = "0.1.0-beta.4"
+dependencies = [
+ "snafu",
+]
 
 [[package]]
 name = "passkey-tpm-tray"

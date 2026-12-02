@@ -10,6 +10,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+snafu.workspace = true
 
 [lints]
 workspace = true

@@ -29,7 +29,9 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use snafu::{ResultExt, Snafu};
 
 /// Path of the uhid character device.
 pub const UHID_PATH: &str = "/dev/uhid";
@@ -275,15 +277,38 @@ pub enum UhidEvent {
     Other(u32),
 }
 
-fn invalid_input(msg: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, msg.into())
+/// Why a uhid operation failed.
+#[derive(Debug, Snafu)]
+pub enum UhidError {
+    /// A device parameter or report can't be encoded.
+    #[snafu(display("invalid uhid request: {what}"))]
+    InvalidInput { what: String },
+    /// The kernel sent an event that doesn't parse; the device itself is fine.
+    #[snafu(display("malformed uhid event: {what}"))]
+    Malformed { what: String },
+    /// `/dev/uhid` (or the given path) can't be opened.
+    #[snafu(display("cannot open {}", path.display()))]
+    Open { path: PathBuf, source: io::Error },
+    /// Reading, writing or duplicating the device handle failed.
+    #[snafu(display("cannot {op} the uhid device"))]
+    Io { op: &'static str, source: io::Error },
+    /// The kernel took only part of an event, which would corrupt the stream.
+    #[snafu(display("short uhid write: {written} of {len} bytes"))]
+    ShortWrite { written: usize, len: usize },
 }
 
-fn invalid_data(msg: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg.into())
+/// Result of the uhid operations.
+pub type Result<T, E = UhidError> = std::result::Result<T, E>;
+
+fn invalid_input(what: impl Into<String>) -> UhidError {
+    UhidError::InvalidInput { what: what.into() }
 }
 
-fn put(buf: &mut [u8], offset: usize, bytes: &[u8]) -> io::Result<()> {
+fn invalid_data(what: impl Into<String>) -> UhidError {
+    UhidError::Malformed { what: what.into() }
+}
+
+fn put(buf: &mut [u8], offset: usize, bytes: &[u8]) -> Result<()> {
     let end = offset
         .checked_add(bytes.len())
         .ok_or_else(|| invalid_input("uhid field offset overflow"))?;
@@ -293,7 +318,7 @@ fn put(buf: &mut [u8], offset: usize, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn get<const N: usize>(buf: &[u8], offset: usize) -> io::Result<[u8; N]> {
+fn get<const N: usize>(buf: &[u8], offset: usize) -> Result<[u8; N]> {
     let end = offset
         .checked_add(N)
         .ok_or_else(|| invalid_data("uhid field offset overflow"))?;
@@ -302,19 +327,19 @@ fn get<const N: usize>(buf: &[u8], offset: usize) -> io::Result<[u8; N]> {
         .ok_or_else(|| invalid_data("truncated uhid event"))
 }
 
-fn get_u8(buf: &[u8], offset: usize) -> io::Result<u8> {
+fn get_u8(buf: &[u8], offset: usize) -> Result<u8> {
     get::<1>(buf, offset).map(|[b]| b)
 }
 
-fn get_u16(buf: &[u8], offset: usize) -> io::Result<u16> {
+fn get_u16(buf: &[u8], offset: usize) -> Result<u16> {
     get(buf, offset).map(u16::from_ne_bytes)
 }
 
-fn get_u32(buf: &[u8], offset: usize) -> io::Result<u32> {
+fn get_u32(buf: &[u8], offset: usize) -> Result<u32> {
     get(buf, offset).map(u32::from_ne_bytes)
 }
 
-fn check_string(field: &str, value: &str, capacity: usize) -> io::Result<()> {
+fn check_string(field: &str, value: &str, capacity: usize) -> Result<()> {
     if value.len() >= capacity || value.contains('\0') {
         return Err(invalid_input(format!(
             "uhid {field} must be at most {} bytes without NUL",
@@ -328,9 +353,9 @@ fn check_string(field: &str, value: &str, capacity: usize) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns [`io::ErrorKind::InvalidInput`] if a string is too long or contains
+/// [`UhidError::InvalidInput`] if a string is too long or contains
 /// NUL, or if the descriptor is empty or longer than 4096 bytes.
-pub fn encode_create2(params: &DeviceParams) -> io::Result<Vec<u8>> {
+pub fn encode_create2(params: &DeviceParams) -> Result<Vec<u8>> {
     use layout::*;
     check_string("name", &params.name, CREATE2_NAME_LEN)?;
     check_string("phys", &params.phys, CREATE2_PHYS_LEN)?;
@@ -363,8 +388,8 @@ pub fn encode_create2(params: &DeviceParams) -> io::Result<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// Returns [`io::ErrorKind::InvalidInput`] if `data` exceeds 4096 bytes.
-pub fn encode_input2(data: &[u8]) -> io::Result<Vec<u8>> {
+/// [`UhidError::InvalidInput`] if `data` exceeds 4096 bytes.
+pub fn encode_input2(data: &[u8]) -> Result<Vec<u8>> {
     use layout::*;
     if data.len() > UHID_DATA_MAX {
         return Err(invalid_input(format!(
@@ -413,7 +438,7 @@ pub fn encode_set_report_reply(id: u32, err: u16) -> [u8; layout::SET_REPORT_REP
     encode_reply(event_type::SET_REPORT_REPLY, id, err)
 }
 
-fn sized_payload(buf: &[u8], offset: usize, size: u16, what: &str) -> io::Result<Vec<u8>> {
+fn sized_payload(buf: &[u8], offset: usize, size: u16, what: &str) -> Result<Vec<u8>> {
     let size = usize::from(size);
     if size > UHID_DATA_MAX {
         return Err(invalid_data(format!(
@@ -435,10 +460,10 @@ fn sized_payload(buf: &[u8], offset: usize, size: u16, what: &str) -> io::Result
 ///
 /// # Errors
 ///
-/// Returns [`io::ErrorKind::InvalidData`] if the event is shorter than 4 bytes,
+/// [`UhidError::Malformed`] if the event is shorter than 4 bytes,
 /// if a size field exceeds 4096, or if a `UHID_OUTPUT` event carries a report
 /// type other than [`report_type::OUTPUT`].
-pub fn decode_event(raw: &[u8]) -> io::Result<UhidEvent> {
+pub fn decode_event(raw: &[u8]) -> Result<UhidEvent> {
     use layout::*;
     if raw.len() < PAYLOAD {
         return Err(invalid_data(format!(
@@ -486,18 +511,24 @@ pub fn decode_event(raw: &[u8]) -> io::Result<UhidEvent> {
 
 /// Writes one complete event; a partial write would corrupt the stream, so it
 /// is reported as an error instead of being retried.
-fn write_event(mut file: &File, buf: &[u8]) -> io::Result<()> {
+fn write_event(mut file: &File, buf: &[u8]) -> Result<()> {
     loop {
         match file.write(buf) {
             Ok(n) if n == buf.len() => return Ok(()),
-            Ok(n) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    format!("short uhid write: {n} of {} bytes", buf.len()),
-                ))
+            Ok(written) => {
+                return ShortWriteSnafu {
+                    written,
+                    len: buf.len(),
+                }
+                .fail()
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
+            Err(source) => {
+                return Err(UhidError::Io {
+                    op: "write to",
+                    source,
+                })
+            }
         }
     }
 }
@@ -521,10 +552,10 @@ impl UhidDevice {
     ///
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] for invalid parameters, or the
+    /// [`UhidError::InvalidInput`] for invalid parameters, or the
     /// error from opening or writing `/dev/uhid` (typically `PermissionDenied`
     /// without the udev `uaccess` rule).
-    pub fn create(params: &DeviceParams) -> io::Result<Self> {
+    pub fn create(params: &DeviceParams) -> Result<Self> {
         Self::create_at(Path::new(UHID_PATH), params)
     }
 
@@ -533,10 +564,14 @@ impl UhidDevice {
     /// # Errors
     ///
     /// Same as [`UhidDevice::create`].
-    pub fn create_at(path: &Path, params: &DeviceParams) -> io::Result<Self> {
+    pub fn create_at(path: &Path, params: &DeviceParams) -> Result<Self> {
         let request = encode_create2(params)?;
         // std opens files with O_CLOEXEC.
-        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .context(OpenSnafu { path })?;
         write_event(&file, &request)?;
         Ok(Self {
             file,
@@ -553,15 +588,15 @@ impl UhidDevice {
     /// # Errors
     ///
     /// Returns read/write errors from the device, or
-    /// [`io::ErrorKind::InvalidData`] for malformed events (see
+    /// [`UhidError::Malformed`] for malformed events (see
     /// [`decode_event`]).
-    pub fn read_event(&mut self) -> io::Result<UhidEvent> {
+    pub fn read_event(&mut self) -> Result<UhidEvent> {
         let mut buf = vec![0u8; layout::EVENT_SIZE];
         let n = loop {
             match self.file.read(&mut buf) {
                 Ok(n) => break n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
+                Err(source) => return Err(UhidError::Io { op: "read", source }),
             }
         };
         let event = decode_event(buf.get(..n).unwrap_or_default())?;
@@ -581,9 +616,9 @@ impl UhidDevice {
     ///
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] if `data` exceeds 4096 bytes, or
+    /// [`UhidError::InvalidInput`] if `data` exceeds 4096 bytes, or
     /// the write error (the kernel answers `EINVAL` before `UHID_START`).
-    pub fn write_input(&self, data: &[u8]) -> io::Result<()> {
+    pub fn write_input(&self, data: &[u8]) -> Result<()> {
         write_event(&self.file, &encode_input2(data)?)
     }
 
@@ -596,9 +631,9 @@ impl UhidDevice {
     /// # Errors
     ///
     /// Returns the error from duplicating the file descriptor.
-    pub fn try_clone_writer(&self) -> io::Result<UhidWriter> {
+    pub fn try_clone_writer(&self) -> Result<UhidWriter> {
         Ok(UhidWriter {
-            file: self.file.try_clone()?,
+            file: self.file.try_clone().context(IoSnafu { op: "duplicate" })?,
         })
     }
 
@@ -608,7 +643,7 @@ impl UhidDevice {
     ///
     /// Returns the write error, for example `EINVAL` if the device was already
     /// destroyed.
-    pub fn destroy(mut self) -> io::Result<()> {
+    pub fn destroy(mut self) -> Result<()> {
         self.destroyed = true;
         write_event(&self.file, &encode_destroy())
     }
@@ -637,7 +672,7 @@ impl UhidWriter {
     /// # Errors
     ///
     /// Same as [`UhidDevice::write_input`].
-    pub fn write_input(&self, data: &[u8]) -> io::Result<()> {
+    pub fn write_input(&self, data: &[u8]) -> Result<()> {
         write_event(&self.file, &encode_input2(data)?)
     }
 
@@ -649,7 +684,7 @@ impl UhidWriter {
     /// # Errors
     ///
     /// Returns the write error (`EINVAL` if no device exists on this handle).
-    pub fn remove_device(&self) -> io::Result<()> {
+    pub fn remove_device(&self) -> Result<()> {
         write_event(&self.file, &encode_destroy())
     }
 
@@ -660,7 +695,7 @@ impl UhidWriter {
     /// # Errors
     ///
     /// Same as [`UhidDevice::create`]; `EALREADY` if a device still exists on this handle.
-    pub fn recreate(&self, params: &DeviceParams) -> io::Result<()> {
+    pub fn recreate(&self, params: &DeviceParams) -> Result<()> {
         write_event(&self.file, &encode_create2(params)?)
     }
 }
@@ -950,7 +985,19 @@ mod tests {
             &fido_device_params(),
         )
         .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            matches!(&err, UhidError::Open { source, .. } if source.kind() == io::ErrorKind::NotFound),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), "cannot open /nonexistent/passkey-tpm-uhid");
+    }
+
+    #[test]
+    fn too_long_fields_are_named() {
+        let mut p = fido_device_params();
+        p.name = "x".repeat(200);
+        let err = encode_create2(&p).unwrap_err();
+        assert!(err.to_string().contains("uhid name"), "{err}");
     }
 
     #[test]
@@ -958,6 +1005,6 @@ mod tests {
         let mut p = fido_device_params();
         p.report_descriptor.clear();
         let err = UhidDevice::create_at(Path::new("/nonexistent"), &p).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(err, UhidError::InvalidInput { .. }), "{err:?}");
     }
 }
