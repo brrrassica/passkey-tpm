@@ -1,3 +1,12 @@
+passkey-tpm (0.1.0~brrr2-1) unstable; urgency=medium
+
+  * Fork release: pick worthwhile bugfixes from upstream (Firefox sign-in
+    with allowList and stale prompts, TPM recovery from a cleared or
+    replaced TPM, single-instance tray, VM test tolerance). No desktop
+    prompt or logging refactor absorbed.
+
+ -- Sam Ralial <sam@alatcerdas.tech>  Thu, 03 Dec 2026 00:00:00 +0000
+
 passkey-tpm (0.1.0~brrr1-1) unstable; urgency=medium
 
   * Fork release: retries, configurable UV timeout, prompt backends,
