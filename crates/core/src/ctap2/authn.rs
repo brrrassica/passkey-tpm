@@ -215,7 +215,13 @@ impl<T: TpmOps> Authenticator<T> {
                     .tpm
                     .reset_user(uid)
                     .map_err(super::common::map_tpm_error);
-                self.users.remove(&uid.0);
+                // A failed reset changed nothing on disk: keep the in-memory
+                // protective state (boot mismatches, UV failures, token, key
+                // agreement) so a retried reset gesture can't clear lockout
+                // accounting the reset never performed.
+                if r.is_ok() {
+                    self.users.remove(&uid.0);
+                }
                 r.map(|()| super::common::ok_empty())
             }
             PendingKind::Selection => Ok(super::common::ok_empty()),

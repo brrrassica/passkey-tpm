@@ -29,6 +29,12 @@ struct MockTpm {
     revoked: Vec<Vec<u8>>,
     /// Forced `verify_pin` outcome (TPM-wide lockout, TPM gone) before any comparison.
     verify_error: Option<TpmError>,
+    /// Force `set_pin_retries` to fail when writing this value (refund-write hook).
+    retries_write_error: Option<u8>,
+    /// Force `reset_user` to fail without touching any state.
+    reset_error: Option<TpmError>,
+    /// Force `store_resident_entries` to fail without touching any state.
+    resident_write_error: Option<TpmError>,
 }
 
 impl TpmOps for MockTpm {
@@ -149,6 +155,9 @@ impl TpmOps for MockTpm {
         Ok(*self.retries.get(&uid.0).unwrap_or(&8))
     }
     fn set_pin_retries(&mut self, uid: Uid, retries: u8) -> Result<(), TpmError> {
+        if self.retries_write_error == Some(retries) {
+            return Err(TpmError::Unavailable);
+        }
         self.retries.insert(uid.0, retries);
         Ok(())
     }
@@ -160,6 +169,9 @@ impl TpmOps for MockTpm {
         uid: Uid,
         entries: &[ResidentEntry],
     ) -> Result<(), TpmError> {
+        if self.resident_write_error.is_some() {
+            return Err(TpmError::Unavailable);
+        }
         self.resident.insert(uid.0, entries.to_vec());
         Ok(())
     }
@@ -167,7 +179,14 @@ impl TpmOps for MockTpm {
         self.revoked.push(id.to_vec());
         Ok(())
     }
+    fn unrevoke_credential(&mut self, _: Uid, id: &[u8]) -> Result<(), TpmError> {
+        self.revoked.retain(|r| r != &id.to_vec());
+        Ok(())
+    }
     fn reset_user(&mut self, uid: Uid) -> Result<(), TpmError> {
+        if self.reset_error.is_some() {
+            return Err(TpmError::Unavailable);
+        }
         self.resets.push(uid.0);
         self.pins.remove(&uid.0);
         self.retries.remove(&uid.0);
@@ -1125,6 +1144,94 @@ fn pin_retries_survive_a_check_the_tpm_never_ran() {
         );
         assert_eq!(a.tpm_mut().retries[&ALICE.0], 2, "{error:?}: wrong PIN");
     }
+}
+
+#[test]
+fn malformed_pin_hash_enc_does_not_burn_a_retry() {
+    // HARD-01: `check_pin` decrements before parsing `pinHashEnc`, but malformed
+    // input never reaches a TPM PIN comparison, so an unauthenticated caller must
+    // not be able to exhaust the counter toward PIN_BLOCKED.
+    let mut a = auth();
+    set_pin(&mut a, ALICE, Protocol::Two);
+    a.tpm_mut().retries.insert(ALICE.0, 3);
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    // Valid MAC (the platform encrypted it), wrong plaintext length.
+    let bad = p.shared.encrypt(&[0u8; 32]).unwrap();
+    let mut m = p.base(9);
+    m.push((int(6), Value::Bytes(bad)));
+    m.push((int(9), Value::Uint(0x03)));
+    m.push((int(10), text(RP)));
+    let step = prep(&mut a, ALICE, &req(Command::ClientPin, m));
+    assert_eq!(done(step), vec![status::INVALID_PARAMETER]);
+    assert_eq!(a.tpm_mut().retries[&ALICE.0], 3, "decrement refunded");
+}
+
+#[test]
+fn a_failed_retry_refund_does_not_fail_a_verified_pin() {
+    // HARD-04: after the TPM verified the PIN, persisting the refund is
+    // best-effort — a failed write must not turn the correct entry into an
+    // error, which would burn the decrement on every correct attempt.
+    let mut a = auth();
+    set_pin(&mut a, ALICE, Protocol::Two);
+    a.tpm_mut().retries.insert(ALICE.0, 3);
+    a.tpm_mut().retries_write_error = Some(MAX_PIN_RETRIES);
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    let step = prep(&mut a, ALICE, &p.token_using_pin(PIN, 0x03, Some(RP)));
+    let resp = done(step);
+    assert_eq!(resp[0], status::OK, "correct PIN still succeeds");
+    p.decrypt_token(&resp);
+    assert_eq!(a.tpm_mut().retries[&ALICE.0], 2, "stale low counter");
+    // The boot-mismatch counter still resets despite the failed refund.
+    assert!(!a.user(ALICE).mismatches.blocked());
+}
+
+#[test]
+fn a_failed_reset_keeps_the_lockout_accounting() {
+    // A failed reset changed nothing on disk, so the in-memory protective state
+    // (boot mismatches, UV failures, token) must survive the failed gesture.
+    let mut a = auth();
+    register(&mut a, vec![]);
+    set_pin(&mut a, ALICE, Protocol::Two);
+    a.tpm_mut().reset_error = Some(TpmError::Unavailable);
+    let step = prep(&mut a, ALICE, &[Command::Reset.code()]);
+    assert_eq!(touch(&mut a, ALICE, step), vec![status::OTHER]);
+    assert!(a.tpm_mut().resets.is_empty(), "reset never happened");
+    assert!(a.users.contains_key(&ALICE.0), "state kept for a failed reset");
+
+    // A reset that succeeds still clears the state.
+    a.tpm_mut().reset_error = None;
+    let step = prep(&mut a, ALICE, &[Command::Reset.code()]);
+    assert_eq!(touch(&mut a, ALICE, step), vec![status::OK]);
+    assert!(!a.users.contains_key(&ALICE.0), "state dropped on success");
+}
+
+#[test]
+fn a_failed_resident_store_unrevokes_the_credential() {
+    // A deleteCredential whose revocation is committed but whose resident-list
+    // write fails must not strand a dead-but-listed credential: the revocation
+    // is undone so the reported failure is consistent and retryable.
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let id = register(&mut a, vec![rk]);
+    set_pin(&mut a, ALICE, Protocol::Two);
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    let token = cm_token(&mut a, &p);
+    let delete = Value::Map(vec![(int(2), descriptor(&id))]);
+
+    a.tpm_mut().resident_write_error = Some(TpmError::Unavailable);
+    let step = prep(&mut a, ALICE, &cm(&p, &token, 6, Some(delete.clone())));
+    assert_eq!(done(step), vec![status::OTHER]);
+    assert!(
+        !a.tpm_mut().revoked.contains(&id),
+        "revocation undone on failed store"
+    );
+    assert_eq!(a.tpm_mut().resident[&ALICE.0].len(), 1, "still listed");
+
+    a.tpm_mut().resident_write_error = None;
+    let step = prep(&mut a, ALICE, &cm(&p, &token, 6, Some(delete.clone())));
+    assert_eq!(done(step), vec![status::OK]);
+    assert!(a.tpm_mut().revoked.contains(&id), "revoked for good");
+    assert!(a.tpm_mut().resident[&ALICE.0].is_empty());
 }
 
 #[test]

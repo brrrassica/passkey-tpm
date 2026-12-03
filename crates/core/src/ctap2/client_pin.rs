@@ -186,19 +186,32 @@ impl<T: TpmOps> Authenticator<T> {
         }
         let left = retries.saturating_sub(1);
         self.tpm.set_pin_retries(uid, left).map_err(map_tpm_error)?;
-        let decrypted = shared
+        // Malformed `pinHashEnc`: the TPM never compared the PIN, so the attempt
+        // wasn't made — refund the decrement instead of letting an unauthenticated
+        // caller burn retries toward PIN_BLOCKED (HARD-01).
+        let parsed = shared
             .decrypt(pin_hash_enc)
-            .map_err(|_| status::INVALID_PARAMETER)?;
-        let hash: Zeroizing<[u8; 16]> = decrypted
-            .as_slice()
-            .try_into()
-            .map(Zeroizing::new)
-            .map_err(|_| status::INVALID_PARAMETER)?;
+            .map_err(|_| status::INVALID_PARAMETER)
+            .and_then(|decrypted| {
+                decrypted
+                    .as_slice()
+                    .try_into()
+                    .map(Zeroizing::new)
+                    .map_err(|_| status::INVALID_PARAMETER)
+            });
+        let hash = match parsed {
+            Ok(hash) => hash,
+            Err(_) => {
+                let _ = self.tpm.set_pin_retries(uid, retries);
+                return Err(status::INVALID_PARAMETER);
+            }
+        };
         match self.tpm.verify_pin(uid, &hash) {
             Ok(()) => {
-                self.tpm
-                    .set_pin_retries(uid, MAX_PIN_RETRIES)
-                    .map_err(map_tpm_error)?;
+                // The PIN was verified. A failed refund write only leaves a stale
+                // low counter — the safe direction — and must never turn a correct
+                // entry into a failure that burns retries (HARD-04).
+                let _ = self.tpm.set_pin_retries(uid, MAX_PIN_RETRIES);
                 self.user(uid).mismatches.reset();
                 Ok(hash)
             }
