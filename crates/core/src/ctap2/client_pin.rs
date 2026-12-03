@@ -218,9 +218,13 @@ impl<T: TpmOps> Authenticator<T> {
         };
         match self.tpm.verify_pin(uid, &hash) {
             Ok(()) => {
-                self.tpm
-                    .set_pin_retries(uid, MAX_PIN_RETRIES)
-                    .map_err(map_tpm_error)?;
+                // The PIN was verified, so report success even if restoring the counter
+                // fails: the decrement already persisted, and an error here would burn a
+                // retry on every correct entry while writes fail, blocking the PIN
+                // without any wrong PIN ever charged. Best effort, like the DA refund
+                // (HARD-03): worst case a stale low counter, never a lockout caused by
+                // correct PINs.
+                let _ = self.tpm.set_pin_retries(uid, MAX_PIN_RETRIES);
                 self.user(uid).mismatches.reset();
                 Ok(hash)
             }

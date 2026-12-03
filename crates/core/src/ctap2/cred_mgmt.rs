@@ -160,9 +160,15 @@ impl<T: TpmOps> Authenticator<T> {
                 }
                 // Revoke first: the ID must stop working even if an RP still holds it.
                 self.tpm.revoke_credential(uid, id).map_err(map_tpm_error)?;
-                self.tpm
-                    .store_resident_entries(uid, &entries)
-                    .map_err(map_tpm_error)?;
+                if let Err(e) = self.tpm.store_resident_entries(uid, &entries) {
+                    // The revocation is already durable but the resident list still names
+                    // the credential: reported failure must leave a consistent, retryable
+                    // state, so undo the revocation write before propagating. Worst case
+                    // the tag survives and the credential stays listed but dead; the
+                    // inverse (revoked, listed, no undo) could never be re-deleted.
+                    let _ = self.tpm.unrevoke_credential(uid, id);
+                    return Err(map_tpm_error(e));
+                }
                 Ok(ok_empty())
             }
             sub::UPDATE_USER_INFORMATION => {

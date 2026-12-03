@@ -12,6 +12,7 @@ use super::{Authenticator, Step, UserInfo, UvOutcome};
 use crate::evidence::UvEvidence;
 use crate::gates::GateKind;
 use crate::pin_protocol::{parse_platform_key, KeyAgreement, Protocol, SharedSecret};
+use crate::pin_retries::MAX_PIN_RETRIES;
 use crate::tpm_iface::{CredBlobs, CredProtect, ResidentEntry, RpIdHash, TpmError, TpmOps, Uid};
 
 /// In-memory backend. Credential IDs are `uid ‖ rpIdHash ‖ counter ‖ hmac flag` and open
@@ -27,6 +28,11 @@ struct MockTpm {
     revoked: Vec<Vec<u8>>,
     /// Forced `verify_pin` outcome (TPM-wide lockout, TPM gone) before any comparison.
     verify_error: Option<TpmError>,
+    /// Makes `store_resident_entries` fail once (persistence full, TPM gone).
+    fail_store_resident_entries: Option<TpmError>,
+    /// Makes the post-success counter restore (`set_pin_retries(…, 8)`, the only write
+    /// of `MAX_PIN_RETRIES`) fail, like a persistence error at that moment.
+    fail_set_pin_retries: Option<TpmError>,
 }
 
 impl TpmOps for MockTpm {
@@ -147,6 +153,11 @@ impl TpmOps for MockTpm {
         Ok(*self.retries.get(&uid.0).unwrap_or(&8))
     }
     fn set_pin_retries(&mut self, uid: Uid, retries: u8) -> Result<(), TpmError> {
+        if retries == MAX_PIN_RETRIES {
+            if let Some(e) = self.fail_set_pin_retries.take() {
+                return Err(e);
+            }
+        }
         self.retries.insert(uid.0, retries);
         Ok(())
     }
@@ -158,11 +169,20 @@ impl TpmOps for MockTpm {
         uid: Uid,
         entries: &[ResidentEntry],
     ) -> Result<(), TpmError> {
+        if let Some(e) = self.fail_store_resident_entries.take() {
+            return Err(e);
+        }
         self.resident.insert(uid.0, entries.to_vec());
         Ok(())
     }
     fn revoke_credential(&mut self, _: Uid, id: &[u8]) -> Result<(), TpmError> {
         self.revoked.push(id.to_vec());
+        Ok(())
+    }
+    fn unrevoke_credential(&mut self, _: Uid, id: &[u8]) -> Result<(), TpmError> {
+        if self.fail_store_resident_entries.is_none() {
+            self.revoked.retain(|v| v != id);
+        }
         Ok(())
     }
     fn reset_user(&mut self, uid: Uid) -> Result<(), TpmError> {
@@ -1126,6 +1146,77 @@ fn pin_retries_survive_a_check_the_tpm_never_ran() {
         );
         assert_eq!(a.tpm_mut().retries[&ALICE.0], 2, "{error:?}: wrong PIN");
     }
+}
+
+#[test]
+fn correct_pin_survives_a_failed_retry_restore() {
+    // The decrement already persisted, so a failing restore after a verified PIN must
+    // not turn the correct entry into an error: that would burn a retry on every
+    // attempt while writes fail and could block the PIN without any wrong PIN charged.
+    let mut a = auth();
+    set_pin(&mut a, ALICE, Protocol::Two);
+    a.tpm_mut().retries.insert(ALICE.0, 3);
+    a.tpm_mut().fail_set_pin_retries = Some(TpmError::Unavailable);
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    assert_eq!(
+        done(prep(&mut a, ALICE, &p.token_using_pin(PIN, 0x03, Some(RP))))[0],
+        status::OK,
+        "verified PIN reports success even when the restore fails"
+    );
+    assert_eq!(
+        a.tpm_mut().retries[&ALICE.0],
+        2,
+        "pre-decremented value stays; reset is skipped, not an error"
+    );
+    // Once writes succeed again, a wrong PIN still costs a retry.
+    a.tpm_mut().fail_set_pin_retries = None;
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    assert_eq!(
+        done(prep(
+            &mut a,
+            ALICE,
+            &p.token_using_pin(b"000000", 0x03, Some(RP))
+        ))[0],
+        status::PIN_INVALID
+    );
+    assert_eq!(a.tpm_mut().retries[&ALICE.0], 1, "wrong PIN still burns");
+}
+
+#[test]
+fn failed_persist_keeps_credential_live_after_revoke() {
+    // deleteCredential revokes before storing the resident list. If the store fails,
+    // the reported error must leave a retryable state: the revocation is undone, so
+    // the credential stays openable and listed instead of revoked-but-listed forever.
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let id = register(&mut a, vec![rk]);
+    set_pin(&mut a, ALICE, Protocol::Two);
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    let token = cm_token(&mut a, &p);
+
+    a.tpm_mut().fail_store_resident_entries = Some(TpmError::Unavailable);
+    let delete = Value::Map(vec![(int(2), descriptor(&id))]);
+    assert_eq!(
+        done(prep(&mut a, ALICE, &cm(&p, &token, 6, Some(delete)))),
+        vec![status::OTHER],
+        "store failure is reported"
+    );
+    assert!(
+        a.tpm_mut().revoked.is_empty(),
+        "revocation undone after the failed store"
+    );
+    assert_eq!(
+        a.tpm_mut().resident[&ALICE.0].len(),
+        1,
+        "entry still listed"
+    );
+    // The state is retryable: the same delete succeeds once writes work again.
+    let delete = Value::Map(vec![(int(2), descriptor(&id))]);
+    assert_eq!(
+        done(prep(&mut a, ALICE, &cm(&p, &token, 6, Some(delete)))),
+        vec![status::OK]
+    );
+    assert!(a.tpm_mut().resident[&ALICE.0].is_empty());
 }
 
 #[test]

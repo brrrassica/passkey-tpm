@@ -165,6 +165,14 @@ pub trait TpmOps {
     /// [`TpmError::Unavailable`] if the revocation can't be persisted.
     fn revoke_credential(&mut self, uid: Uid, id: &[u8]) -> Result<(), TpmError>;
 
+    /// Undoes [`TpmOps::revoke_credential`]: removes the credential ID's revocation tag so
+    /// [`TpmOps::open_credential_id`] works again (rollback for a failed resident-list
+    /// store in credential management deleteCredential).
+    ///
+    /// # Errors
+    /// [`TpmError::Unavailable`] if the revocation list can't be written.
+    fn unrevoke_credential(&mut self, uid: Uid, id: &[u8]) -> Result<(), TpmError>;
+
     /// authenticatorReset for one user: removes their gates, PIN and discoverable
     /// credentials; every credential ID they hold stops working.
     ///
