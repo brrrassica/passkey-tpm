@@ -4,6 +4,11 @@
 # recipe). `cargo xtask version --check` fails when a rendered file is out of date.
 
 [[release]]
+version = "0.1.0-beta.5"
+date = "2026-12-03"
+summary = "Fifth beta: recovery after a TPM or CPU replacement, structured logs and error reports"
+
+[[release]]
 version = "0.1.0-beta.4"
 date = "2026-11-21"
 summary = "Fourth beta: clickable presence prompts, one tray icon per session"

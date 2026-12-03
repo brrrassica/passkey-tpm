@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-agent"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "color-eyre",
  "futures-util",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-cli"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "color-eyre",
  "passkey-tpm-core",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-core"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "aes",
  "cbc",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-desktop"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "futures-util",
  "passkey-tpm-testkit",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-log"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "color-eyre",
  "tracing",
@@ -847,11 +847,11 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-provider-dbus"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 
 [[package]]
 name = "passkey-tpm-testkit"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "tss-esapi",
  "zbus",
@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-tpm"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "argon2",
  "getrandom",
@@ -877,14 +877,14 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-transport-uhid"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "snafu",
 ]
 
 [[package]]
 name = "passkey-tpm-tray"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "color-eyre",
  "passkey-tpm-core",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-uv"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "futures-util",
  "serde",
@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-uvd"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "color-eyre",
  "futures-util",
@@ -944,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-wire"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "proptest",
  "zeroize",

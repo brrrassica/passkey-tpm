@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-core"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "aes",
  "cbc",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-wire"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "zeroize",
 ]

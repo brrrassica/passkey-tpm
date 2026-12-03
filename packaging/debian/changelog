@@ -1,3 +1,9 @@
+passkey-tpm (0.1.0~beta.5-1) unstable; urgency=medium
+
+  * Fifth beta: recovery after a TPM or CPU replacement, structured logs and error reports.
+
+ -- Davi Henrique <dangerousplay715@gmail.com>  Thu, 03 Dec 2026 00:00:00 +0000
+
 passkey-tpm (0.1.0~beta.4-1) unstable; urgency=medium
 
   * Fourth beta: clickable presence prompts, one tray icon per session.
