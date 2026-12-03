@@ -1,3 +1,10 @@
+passkey-tpm (0.1.0~brrr3-1) unstable; urgency=medium
+
+  * Version bump: the brrr2 tag was already used by the qa/upstream-picks
+    branch, so this release retakes the bugfix backports as brrr3.
+
+ -- Sam Ralial <sam@alatcerdas.tech>  Thu, 03 Dec 2026 00:00:00 +0000
+
 passkey-tpm (0.1.0~brrr2-1) unstable; urgency=medium
 
   * Fork release: pick worthwhile bugfixes from upstream (Firefox sign-in
