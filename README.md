@@ -8,6 +8,15 @@ the laptop: no USB key to carry, and the private keys never leave the TPM.
 > review and the on-disk format may still change. Don't use it as the only way into an
 > important account yet; keep a backup method (another security key, recovery codes).
 
+> **About this fork.** This is an *intentionally separate* fork of
+> [dangerousplay/passkey-tpm](https://github.com/dangerousplay/passkey-tpm). It is not trying
+> to track upstream one-to-one: it stays on the lighter stack (zbus 5, direct notifications,
+> no in-house desktop prompt UI, no logging refactor), keeps its own features (configurable
+> prompt backends, UV timeouts and the `PASSKEY_PROMPT` selection), and cherry-picks
+> worthwhile bugfixes from upstream as they appear. Fork releases are tagged
+> `v0.1.0-brrrN`; where upstream and this fork both fix the same problem, this fork's own
+> behavior wins. For the full-featured upstream experience, use upstream.
+
 ## Features
 
 - Sign in with passkeys on websites (Firefox, Chrome/Chromium and other browsers that support
@@ -34,8 +43,8 @@ the laptop: no USB key to carry, and the private keys never leave the TPM.
 
 ## Install
 
-Download the package for your distribution from the
-[releases page](https://github.com/dangerousplay/passkey-tpm/releases), then:
+Download the package for your distribution from this fork's
+[releases page](https://github.com/brrrassica/passkey-tpm/releases), then:
 
 | Distribution | Command |
 |---|---|
@@ -133,10 +142,10 @@ Logs: `journalctl -u passkey-tpm-uvd` (system service) and
 `passkey-tpm version` prints the installed version. `passkey-tpm info` prints a
 system report (distribution, kernel, machine model, TPM, fingerprint reader, service state)
 without secrets or serial numbers; run it with `sudo` to include TPM vendor and lockout
-details. Paste it into a [new issue](https://github.com/dangerousplay/passkey-tpm/issues/new/choose):
-choose *Problem report* when something fails, or *Missing support* for an unsupported TPM,
-fingerprint reader, distribution or application. Report security vulnerabilities privately
-(see [SECURITY.md](SECURITY.md)).
+details. Paste it into a [new issue](https://github.com/brrrassica/passkey-tpm/issues):
+this fork tracks its own issues; problems that reproduce on upstream
+[dangerousplay/passkey-tpm](https://github.com/dangerousplay/passkey-tpm) are worth reporting
+there too. Report security vulnerabilities privately (see [SECURITY.md](SECURITY.md)).
 
 ## How it works and security
 
