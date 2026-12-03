@@ -1,0 +1,16 @@
+1. delete_credential sequence (cred_mgmt.rs:152-167):
+   - resident::remove_credential(&mut entries, id) — remove from in-memory entries (line 158)
+   - self.tpm.revoke_credential(uid, id) — write revoked.v1 durably (line 162)
+   - self.tpm.store_resident_entries(uid, &entries) — persist updated resident entries (line 164)
+   Comment: "Revoke first: the ID must stop working even if an RP still holds it."
+
+2. store_resident_entries fallibility: Yes, returns Result<(), TpmError> (adapter.rs:511-512). Can fail with TpmError::Unavailable if create_private_dir or write_atomic fails (disk full, permissions).
+
+3. Transaction mechanism: None. Two separate fs writes with no atomic guard. If store_resident_entries fails after revoke, credential is revoked (open_credential_id returns None) but still listed in resident.v1 — inconsistent state.
+
+4. open_credential_id consultation (adapter.rs:381): Checked first via is_revoked (line 381-382). If tag in revoked_tags, returns Ok(None) immediately — credential appears deleted. Re-deleting is idempotent (adapter.rs:517-519: tag skipped if already present).
+
+5. Affected CTAP commands:
+   - EnumerateCredentials: Credential still in resident.v1 but open_credential_id returns None → non-functional.
+   - metadata: Unaffected (RP ID/hash only).
+   - getAssertion: Fails — credential cannot be opened for signing.

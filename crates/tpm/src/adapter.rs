@@ -523,6 +523,16 @@ impl TpmOps for TpmBackend {
             .map_err(|_| TpmError::Unavailable)
     }
 
+    fn unrevoke_credential(&mut self, uid: Uid, id: &[u8]) -> std::result::Result<(), TpmError> {
+        let (_, tag) = split_id(id).map_err(|_| TpmError::PolicyFailed)?;
+        let mut tags = self.revoked_tags(uid)?;
+        tags.retain(|t| *t != tag);
+        let dir = self.user_dir(uid);
+        create_private_dir(&dir).map_err(|_| TpmError::Unavailable)?;
+        fsutil::write_atomic(&dir.join(REVOKED_FILE), &tags.concat())
+            .map_err(|_| TpmError::Unavailable)
+    }
+
     fn reset_user(&mut self, uid: Uid) -> std::result::Result<(), TpmError> {
         let dir = self.user_dir(uid);
         let result =
