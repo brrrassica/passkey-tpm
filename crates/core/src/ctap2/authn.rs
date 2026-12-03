@@ -281,7 +281,12 @@ impl<T: TpmOps> Authenticator<T> {
                     .tpm
                     .reset_user(uid)
                     .map_err(super::common::map_tpm_error);
-                self.users.remove(&uid.0);
+                // Drop the in-memory state only when the reset succeeded: a failed reset
+                // left the gates, disk state and lockout accounting untouched, so wiping
+                // `UserState` here would reset the brute-force counters it never performed.
+                if r.is_ok() {
+                    self.users.remove(&uid.0);
+                }
                 r.map(|()| super::common::ok_empty())
             }
             PendingKind::Selection => Ok(super::common::ok_empty()),

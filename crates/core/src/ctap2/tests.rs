@@ -33,6 +33,12 @@ struct MockTpm {
     /// Makes the post-success counter restore (`set_pin_retries(…, 8)`, the only write
     /// of `MAX_PIN_RETRIES`) fail, like a persistence error at that moment.
     fail_set_pin_retries: Option<TpmError>,
+    /// Forced `reset_user` outcome (gates left defined on the TPM).
+    reset_error: Option<TpmError>,
+    /// Forced `sign` outcome (a transient TPM failure mid-assertion).
+    sign_error: Option<TpmError>,
+    /// Forced `public_key` outcome (a transient TPM failure mid-credential entry).
+    public_key_error: Option<TpmError>,
 }
 
 impl TpmOps for MockTpm {
@@ -96,6 +102,9 @@ impl TpmOps for MockTpm {
         }
     }
     fn public_key(&mut self, _: &CredBlobs) -> Result<([u8; 32], [u8; 32]), TpmError> {
+        if let Some(e) = self.public_key_error {
+            return Err(e);
+        }
         Ok(([0xaa; 32], [0xbb; 32]))
     }
     fn sign(
@@ -106,6 +115,9 @@ impl TpmOps for MockTpm {
         gate: GateKind,
         digest: &[u8; 32],
     ) -> Result<Vec<u8>, TpmError> {
+        if let Some(e) = self.sign_error {
+            return Err(e);
+        }
         self.signed.push((uid, gate, *digest));
         Ok(vec![0x30, 0x00])
     }
@@ -187,6 +199,9 @@ impl TpmOps for MockTpm {
     }
     fn reset_user(&mut self, uid: Uid) -> Result<(), TpmError> {
         self.resets.push(uid.0);
+        if let Some(e) = self.reset_error {
+            return Err(e);
+        }
         self.pins.remove(&uid.0);
         self.retries.remove(&uid.0);
         self.resident.remove(&uid.0);
@@ -1471,6 +1486,68 @@ fn discoverable_credentials_multiple_accounts_and_next_assertion() {
     );
 }
 
+/// A transient TPM failure mid-batch must not destroy the enumeration cursor: the popped
+/// credential is put back, so a retry returns the same assertion and the batch survives.
+#[test]
+fn failed_next_assertion_keeps_the_remaining_credentials() {
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let _first = register(&mut a, vec![rk.clone()]);
+    let mut params = mc_params(vec![rk]);
+    params[2] = (
+        int(3),
+        Value::Map(vec![
+            (text("id"), Value::Bytes(vec![8; 16])),
+            (text("name"), text("bob")),
+        ]),
+    );
+    let step = prep(&mut a, ALICE, &req(cmd::MAKE_CREDENTIAL, params));
+    let resp = body(&touch(&mut a, ALICE, step));
+    let _second_id = cred_id_from_auth_data(get(&resp, 2).and_then(Value::as_bytes).unwrap());
+    assert_eq!(a.tpm_mut().resident[&ALICE.0].len(), 2);
+
+    // The uninterrupted batch: the initial assertion and one NEXT.
+    let ga = |a: &mut A| prep(a, ALICE, &req(cmd::GET_ASSERTION, ga_params(None, vec![])));
+    let step = ga(&mut a);
+    let first_resp = body(&touch(&mut a, ALICE, step));
+    let first_id = get_text(get(&first_resp, 1).unwrap(), "id")
+        .unwrap()
+        .clone();
+    let next_resp = body(&done(prep(&mut a, ALICE, &[cmd::GET_NEXT_ASSERTION])));
+    let uninterrupted_second = get_text(get(&next_resp, 1).unwrap(), "id").unwrap().clone();
+    assert_ne!(
+        first_id, uninterrupted_second,
+        "two credentials enumerate in two steps"
+    );
+
+    // Now the same batch, but the first NEXT hits a transient TPM failure.
+    let step = ga(&mut a);
+    let retried_first = body(&touch(&mut a, ALICE, step));
+    assert_eq!(
+        get_text(get(&retried_first, 1).unwrap(), "id"),
+        Some(&first_id),
+        "the same batch starts again"
+    );
+    a.tpm_mut().sign_error = Some(TpmError::Unavailable);
+    assert_eq!(
+        done(prep(&mut a, ALICE, &[cmd::GET_NEXT_ASSERTION])),
+        vec![status::OTHER],
+        "the TPM failure is reported"
+    );
+    a.tpm_mut().sign_error = None;
+    let retried = body(&done(prep(&mut a, ALICE, &[cmd::GET_NEXT_ASSERTION])));
+    assert_eq!(
+        get_text(get(&retried, 1).unwrap(), "id").unwrap(),
+        &uninterrupted_second,
+        "the credential whose assertion failed is retried"
+    );
+    assert_eq!(
+        done(prep(&mut a, ALICE, &[cmd::GET_NEXT_ASSERTION])),
+        vec![status::NOT_ALLOWED],
+        "exhausted"
+    );
+}
+
 #[test]
 fn same_user_and_rp_replaces_the_discoverable_credential() {
     let mut a = auth();
@@ -1758,6 +1835,72 @@ fn cred_mgmt_checks_the_auth_param_before_looking_up_the_credential() {
     );
 }
 
+/// A transient TPM failure mid-enumeration must not terminate it: the popped entry goes
+/// back onto the cursor, so a retry returns the same entry and the batch survives.
+#[test]
+fn failed_credential_enumeration_keeps_the_remaining_entries() {
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let first = register(&mut a, vec![rk.clone()]);
+    let mut params = mc_params(vec![rk]);
+    params[2] = (
+        int(3),
+        Value::Map(vec![
+            (text("id"), Value::Bytes(vec![8; 16])),
+            (text("name"), text("bob")),
+        ]),
+    );
+    let step = prep(&mut a, ALICE, &req(cmd::MAKE_CREDENTIAL, params));
+    let resp = body(&touch(&mut a, ALICE, step));
+    let second = cred_id_from_auth_data(get(&resp, 2).and_then(Value::as_bytes).unwrap());
+    assert_eq!(a.tpm_mut().resident[&ALICE.0].len(), 2);
+    assert_ne!(first, second, "sanity: the two credentials differ");
+    set_pin(&mut a, ALICE, Protocol::Two);
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    let token = cm_token(&mut a, &p);
+    let scope = Value::Map(vec![(
+        int(1),
+        Value::Bytes(sha256(&[RP.as_bytes()]).to_vec()),
+    )]);
+
+    // The uninterrupted enumeration: BEGIN returns one credential, one NEXT the other.
+    let begin = body(&done(prep(
+        &mut a,
+        ALICE,
+        &cm(&p, &token, 4, Some(scope.clone())),
+    )));
+    let begin_id = get_text(get(&begin, 7).unwrap(), "id").unwrap().clone();
+    let next = body(&done(prep(&mut a, ALICE, &cm(&p, &token, 5, None))));
+    let next_id = get_text(get(&next, 7).unwrap(), "id").unwrap().clone();
+    assert_ne!(begin_id, next_id, "two credentials enumerate in two steps");
+
+    // BEGIN again, then a NEXT hitting a transient TPM failure.
+    let begin = body(&done(prep(&mut a, ALICE, &cm(&p, &token, 4, Some(scope)))));
+    assert_eq!(
+        get_text(get(&begin, 7).unwrap(), "id"),
+        Some(&begin_id),
+        "the same first entry"
+    );
+    a.tpm_mut().public_key_error = Some(TpmError::Unavailable);
+    assert_eq!(
+        done(prep(&mut a, ALICE, &cm(&p, &token, 5, None))),
+        vec![status::OTHER],
+        "the TPM failure is reported"
+    );
+    a.tpm_mut().public_key_error = None;
+    let retried = body(&done(prep(&mut a, ALICE, &cm(&p, &token, 5, None))));
+    assert_eq!(
+        get_text(get(&retried, 7).unwrap(), "id").unwrap(),
+        &next_id,
+        "the entry whose read failed is retried"
+    );
+    assert_eq!(
+        done(prep(&mut a, ALICE, &cm(&p, &token, 5, None))),
+        vec![status::NOT_ALLOWED],
+        "exhausted"
+    );
+}
+
 /// A credMgmt request whose `subCommandParams` are the given raw bytes, MACed over `mac_msg`.
 fn cm_raw(p: &Platform, token: &[u8; 32], sub: u8, raw_params: &[u8], mac_msg: &[u8]) -> Vec<u8> {
     let mut r = vec![cmd::CREDENTIAL_MANAGEMENT, 0xA4];
@@ -1846,6 +1989,52 @@ fn reset_wipes_only_the_callers_state_and_selection_needs_a_touch() {
     );
     let step = prep(&mut a, ALICE, &[cmd::SELECTION]);
     assert_eq!(touch(&mut a, ALICE, step), vec![status::OK]);
+}
+
+/// A failed reset must keep the in-memory state: the lockout counters and token belong to
+/// state that was never actually reset, so wiping them would forgive real PIN/UV guesses.
+#[test]
+fn failed_reset_keeps_the_user_state() {
+    let mut a = auth();
+    register(&mut a, vec![]);
+    set_pin(&mut a, ALICE, Protocol::Two);
+
+    // Three wrong PINs: the boot soft lockout kicks in.
+    let mut codes = Vec::new();
+    for _ in 0..3 {
+        let p = Platform::new(&mut a, ALICE, Protocol::Two);
+        codes.push(
+            done(prep(
+                &mut a,
+                ALICE,
+                &p.token_using_pin(b"000000", 0x03, Some(RP)),
+            ))[0],
+        );
+    }
+    assert_eq!(
+        codes,
+        vec![
+            status::PIN_INVALID,
+            status::PIN_INVALID,
+            status::PIN_AUTH_BLOCKED
+        ]
+    );
+
+    a.tpm_mut().reset_error = Some(TpmError::Unavailable);
+    let reset = need_presence(a.prepare(ALICE, NO_READER, &req(cmd::RESET, vec![]), 1_000));
+    assert_eq!(
+        a.complete(reset, UvOutcome::Present, 1_000),
+        vec![status::OTHER],
+        "the reset failure is reported"
+    );
+
+    // The lockout accounting survived the failed reset: even the correct PIN is blocked.
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    assert_eq!(
+        done(prep(&mut a, ALICE, &p.token_using_pin(PIN, 0x03, Some(RP))))[0],
+        status::PIN_AUTH_BLOCKED,
+        "the boot lockout was not forgiven by the failed reset"
+    );
 }
 
 proptest! {
