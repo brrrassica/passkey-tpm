@@ -7,7 +7,15 @@ all-features = true
 version = 2
 yanked = "deny"
 # Every ignored advisory needs a reason and a tracking issue.
-ignore = []
+ignore = [
+    # zvariant, zbus_names and zvariant_derive are unmaintained as standalone
+    # crates: they were absorbed into zbus 6.0 as modules. We still pin zbus 5;
+    # migrate to zbus 6 and remove these entries.
+    # Tracking: https://github.com/brrrassica/passkey-tpm/issues/14
+    "RUSTSEC-2026-0370", # zvariant
+    "RUSTSEC-2026-0371", # zbus_names
+    "RUSTSEC-2026-0372", # zvariant_derive
+]
 
 [licenses]
 version = 2
