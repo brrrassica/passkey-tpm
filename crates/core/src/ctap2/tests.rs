@@ -35,6 +35,10 @@ struct MockTpm {
     reset_error: Option<TpmError>,
     /// Force `store_resident_entries` to fail without touching any state.
     resident_write_error: Option<TpmError>,
+    /// Force `sign` to fail (transient TPM error hook).
+    sign_error: Option<TpmError>,
+    /// Force `open_credential_id` to fail (transient TPM error hook).
+    open_error: Option<TpmError>,
 }
 
 impl TpmOps for MockTpm {
@@ -75,6 +79,9 @@ impl TpmOps for MockTpm {
         rp: &RpIdHash,
         id: &[u8],
     ) -> Result<Option<CredBlobs>, TpmError> {
+        if self.open_error.is_some() {
+            return Err(TpmError::Unavailable);
+        }
         if id.len() == 41
             && id[..4] == uid.0.to_be_bytes()
             && id[4..36] == rp.0
@@ -108,6 +115,9 @@ impl TpmOps for MockTpm {
         gate: GateKind,
         digest: &[u8; 32],
     ) -> Result<Vec<u8>, TpmError> {
+        if self.sign_error.is_some() {
+            return Err(TpmError::Unavailable);
+        }
         self.signed.push((uid, gate, *digest));
         Ok(vec![0x30, 0x00])
     }
@@ -1742,6 +1752,105 @@ fn discoverable_credentials_multiple_accounts_and_next_assertion() {
         vec![status::NO_CREDENTIALS],
         "another user sees nothing"
     );
+}
+
+#[test]
+fn a_transient_error_does_not_destroy_the_next_assertion_batch() {
+    // A single transient TPM failure must not lose the popped credential or the
+    // rest of the batch: restore the cursor so GET_NEXT_ASSERTION can retry.
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let first = register(&mut a, vec![rk.clone()]);
+    let mut params = mc_params(vec![rk]);
+    params[2] = (
+        int(3),
+        Value::Map(vec![
+            (text("id"), Value::Bytes(vec![8; 16])),
+            (text("name"), text("bob")),
+        ]),
+    );
+    let step = prep(&mut a, ALICE, &req(Command::MakeCredential, params));
+    let resp = body(&touch(&mut a, ALICE, step));
+    let second = cred_id_from_auth_data(get(&resp, 2).and_then(Value::as_bytes).unwrap());
+
+    let step = prep(
+        &mut a,
+        ALICE,
+        &req(Command::GetAssertion, ga_params(None, vec![])),
+    );
+    let resp = body(&touch(&mut a, ALICE, step));
+    assert_eq!(get(&resp, 5), Some(&Value::Uint(2)), "numberOfCredentials");
+
+    // First GET_NEXT_ASSERTION hits a transient sign failure.
+    a.tpm_mut().sign_error = Some(TpmError::Unavailable);
+    assert_eq!(
+        done(prep(&mut a, ALICE, &[Command::GetNextAssertion.code()])),
+        vec![status::OTHER]
+    );
+
+    // Retrying still has both remaining assertions available, order preserved.
+    a.tpm_mut().sign_error = None;
+    let next = body(&done(prep(
+        &mut a,
+        ALICE,
+        &[Command::GetNextAssertion.code()],
+    )));
+    let got = get_text(get(&next, 1).unwrap(), "id").unwrap().clone();
+    let delivered = get_text(get(&resp, 1).unwrap(), "id").unwrap().clone();
+    // The account delivered by getAssertion isn't in `remaining`, but the failed
+    // pick must be back in front; exhaustion after one retry proves both were counted.
+    assert!(got == Value::Bytes(first.clone()) || got == Value::Bytes(second.clone()));
+    assert!(got != delivered, "not the already-delivered first assertion");
+    assert_eq!(
+        done(prep(&mut a, ALICE, &[Command::GetNextAssertion.code()])),
+        vec![status::NOT_ALLOWED],
+        "exhausted after the retry consumed the batch"
+    );
+}
+
+#[test]
+fn a_transient_error_does_not_abort_credential_enumeration() {
+    // Restore the cursor, popped entry included, when `credential_entry` fails.
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let first = register(&mut a, vec![rk.clone()]);
+    let mut params = mc_params(vec![rk]);
+    params[2] = (
+        int(3),
+        Value::Map(vec![
+            (text("id"), Value::Bytes(vec![8; 16])),
+            (text("name"), text("bob")),
+        ]),
+    );
+    let step = prep(&mut a, ALICE, &req(Command::MakeCredential, params));
+    let resp = body(&touch(&mut a, ALICE, step));
+    let second = cred_id_from_auth_data(get(&resp, 2).and_then(Value::as_bytes).unwrap());
+
+    set_pin(&mut a, ALICE, Protocol::Two);
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    let token = cm_token(&mut a, &p);
+    let scope = Value::Map(vec![(
+        int(1),
+        Value::Bytes(sha256(&[RP.as_bytes()]).to_vec()),
+    )]);
+    let begin = body(&done(prep(
+        &mut a,
+        ALICE,
+        &cm(&p, &token, 4, Some(scope)),
+    )));
+    assert_eq!(get(&begin, 9), Some(&Value::Uint(2)), "total");
+
+    a.tpm_mut().open_error = Some(TpmError::Unavailable);
+    let step = prep(&mut a, ALICE, &cm(&p, &token, 5, None));
+    assert_eq!(done(step), vec![status::OTHER]);
+
+    a.tpm_mut().open_error = None;
+    let next = body(&done(prep(&mut a, ALICE, &cm(&p, &token, 5, None))));
+    let got = get_text(get(&next, 7).unwrap(), "id").unwrap().clone();
+    assert!(got == Value::Bytes(first) || got == Value::Bytes(second));
+    // Cursor exhausted after retrying the popped entry.
+    let step = prep(&mut a, ALICE, &cm(&p, &token, 5, None));
+    assert_eq!(done(step), vec![status::NOT_ALLOWED]);
 }
 
 #[test]

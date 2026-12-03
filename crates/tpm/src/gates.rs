@@ -105,10 +105,23 @@ pub fn gate(store: &GateStore, gate: KeyGate) -> &Gate {
 /// # Errors
 /// TPM errors.
 pub fn remove(ctx: &mut Context, store: &GateStore) -> Result<()> {
+    // Idempotent: attempt every index, skipping ones already undefined, so a
+    // retried reset can finish a partial removal instead of stranding gates.
+    let mut first_error = None;
     for index in [store.pin_nv_index, store.uv.nv_index, store.up.nv_index] {
-        nvgate::undefine(ctx, index)?;
+        let result = match nvgate::exists(ctx, index) {
+            Ok(false) => Ok(()),
+            Ok(true) => nvgate::undefine(ctx, index),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            first_error.get_or_insert(e);
+        }
     }
-    Ok(())
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// Best-effort removal of gates that were just provisioned but could not be persisted.

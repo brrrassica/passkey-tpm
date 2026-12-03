@@ -93,3 +93,28 @@ fn failed_provisioning_undefines_what_it_created() {
         "the index we didn't create stays"
     );
 }
+
+/// Issue #8: removal is idempotent. A partially-removed set must not strand
+/// gates forever: `remove` skips undefined indexes and a retry finishes.
+#[test]
+fn remove_is_idempotent_and_completes_a_partial_reset() {
+    let tpm = Swtpm::start();
+    let mut ctx = tpm.context();
+    let srk = srk::ensure(&mut ctx).expect("SRK");
+    let store = gates::provision(&mut ctx, &srk, indexes(50)).expect("provision");
+    let pin = store.pin_nv_index;
+    let uv = store.uv.nv_index;
+    let up = store.up.nv_index;
+    assert!(defined(&mut ctx, pin) && defined(&mut ctx, uv) && defined(&mut ctx, up));
+
+    // Simulate a partial previous reset: the first gate is already undefined.
+    nvgate::undefine(&mut ctx, pin).expect("manual undefine");
+    assert!(!defined(&mut ctx, pin));
+
+    // The retry must remove the rest instead of erroring on the missing one.
+    gates::remove(&mut ctx, &store).expect("remove completes a partial reset");
+    assert!(!defined(&mut ctx, pin) && !defined(&mut ctx, uv) && !defined(&mut ctx, up));
+
+    // Removing an already-removed set is a no-op, not an error.
+    gates::remove(&mut ctx, &store).expect("remove on empty set");
+}
