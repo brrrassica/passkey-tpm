@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use passkey_tpm_core::cred_location::find_credential;
 use passkey_tpm_core::tpm_iface::{
     CredBlobs, CredProtect, GateKind, ResidentEntry, ResidentKey, RpIdHash, TpmError, TpmOps, Uid,
 };
@@ -402,14 +403,18 @@ impl TpmOps for TpmBackend {
             Some(IdBody::Blobs(blobs)) => Ok(Some(blobs)),
             // A handle: the blobs are in the resident entry with exactly this ID. Gone once
             // the entry is deleted or replaced.
-            Some(IdBody::Handle(_)) => Ok(self
-                .resident_entries(uid)?
-                .into_iter()
-                .find(|e| e.credential_id == id)
-                .and_then(|e| match e.key {
+            // The lookup is the verified exact-match search (`cred_location`).
+            Some(IdBody::Handle(_)) => {
+                let mut entries = self.resident_entries(uid)?;
+                let ids: Vec<&[u8]> = entries.iter().map(|e| e.credential_id.as_slice()).collect();
+                let Some(index) = find_credential(&ids, id) else {
+                    return Ok(None);
+                };
+                Ok(match entries.swap_remove(index).key {
                     ResidentKey::Stored(blobs) => Some(blobs),
                     ResidentKey::InCredentialId => None,
-                })),
+                })
+            }
         }
     }
 

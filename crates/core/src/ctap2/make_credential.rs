@@ -9,6 +9,7 @@ use super::common::{
     opt_text, opt_uint, option, parse_map, sha256, status, text, truncate, Parsed, AAGUID, ES256,
     MAX_RESIDENT,
 };
+use crate::cred_location::{id_form, IdForm};
 use crate::evidence::{auth_data, Presence, UvEvidence};
 use crate::token::PERM_MC;
 use crate::tpm_iface::{CredProtect, RpIdHash, TpmOps, Uid};
@@ -273,10 +274,9 @@ impl<T: TpmOps> Authenticator<T> {
             .map_err(map_tpm_error)?;
         // Discoverable credentials keep their blobs in the resident store and give the RP a
         // short handle: some RPs silently truncate long IDs (passkey-tpm#18).
-        let id = if r.resident {
-            self.tpm.handle_credential_id(uid, &r.rp_id_hash)
-        } else {
-            self.tpm.credential_id(uid, &r.rp_id_hash, &blobs)
+        let id = match id_form(r.resident) {
+            IdForm::Handle => self.tpm.handle_credential_id(uid, &r.rp_id_hash),
+            IdForm::Blobs => self.tpm.credential_id(uid, &r.rp_id_hash, &blobs),
         }
         .map_err(map_tpm_error)?;
         let (x, y) = self.tpm.public_key(&blobs).map_err(map_tpm_error)?;

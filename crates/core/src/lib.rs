@@ -4,6 +4,7 @@
 //! checked with `cargo xtask verus`. Plain `cargo build` erases the ghost code.
 #![forbid(unsafe_code)]
 
+pub mod cred_location;
 pub mod ctap2;
 pub mod ctaphid;
 pub mod evidence;
