@@ -218,9 +218,9 @@ pub const FIDO_REPORT_DESCRIPTOR: &[u8] = &[
 pub const FIDO_DEVICE_NAME: &str = "passkey-tpm";
 /// pid.codes open-source vendor ID.
 pub const FIDO_VENDOR_ID: u32 = 0x1209;
-/// Placeholder product ID.
-// TODO(pid.codes): request a dedicated product ID from pid.codes; 0xF1D0 is a
-// commonly used test PID and must not ship in a stable release.
+/// pid.codes test product ID, shared by open-source FIDO projects. Hosts find the device by
+/// its FIDO usage page (0xF1D0), not by this ID; a dedicated ID is listed in the known issues
+/// until pid.codes assigns one.
 pub const FIDO_PRODUCT_ID: u32 = 0xF1D0;
 
 /// Parameters for the passkey-tpm virtual FIDO authenticator.
