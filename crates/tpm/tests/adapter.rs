@@ -3,7 +3,9 @@ mod support;
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use passkey_tpm_core::ctap2::{status, Authenticator, Command, Step, UserInfo};
-use passkey_tpm_core::tpm_iface::{CredProtect, GateKind, RpIdHash, TpmError, TpmOps, Uid};
+use passkey_tpm_core::tpm_iface::{
+    CredProtect, GateKind, ResidentEntry, ResidentKey, RpIdHash, TpmError, TpmOps, Uid,
+};
 use passkey_tpm_tpm::adapter::{TpmBackend, GATES_FILE};
 use passkey_tpm_tpm::{health, nvgate};
 use passkey_tpm_wire::gatestore::GateStore;
@@ -147,6 +149,70 @@ fn state_survives_a_broker_restart() {
         .sign(alice, &blobs, &RP, GateKind::Uv, &[1; 32])
         .expect("sign after restart");
     backend.health().expect("healthy");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+/// passkey-tpm#18: blobs-form IDs outgrow RPs that keep 256 base64url characters; handle
+/// IDs are 33 bytes and resolve through the resident store, and only while the entry exists.
+#[test]
+fn handle_ids_are_short_and_resolve_through_the_resident_store() {
+    let tpm = Swtpm::start();
+    let dir = state_dir("handle");
+    let alice = Uid(1000);
+    let bob = Uid(1001);
+    let mut backend = TpmBackend::new(tpm.context(), dir.clone());
+    let blobs = backend
+        .create_credential(alice, &RP, CredProtect::UvRequired, true)
+        .expect("create");
+
+    let long = backend.credential_id(alice, &RP, &blobs).expect("id");
+    assert!(
+        long.len().div_ceil(3) * 4 > 256,
+        "blobs-form ID is {} bytes",
+        long.len()
+    );
+    let id = backend.handle_credential_id(alice, &RP).expect("handle id");
+    assert_eq!(id.len(), 33);
+    assert_ne!(backend.handle_credential_id(alice, &RP).expect("id"), id);
+    assert_eq!(
+        backend.open_credential_id(alice, &RP, &id),
+        Ok(None),
+        "no entry yet"
+    );
+
+    let entry = ResidentEntry {
+        rp_id: "example.com".to_owned(),
+        rp_name: String::new(),
+        user_id: vec![1; 16],
+        user_name: String::new(),
+        user_display_name: String::new(),
+        credential_id: id.clone(),
+        created: 1,
+        key: ResidentKey::Stored(blobs.clone()),
+    };
+    backend
+        .store_resident_entries(alice, &[entry])
+        .expect("store");
+    assert_eq!(
+        backend.open_credential_id(alice, &RP, &id),
+        Ok(Some(blobs.clone()))
+    );
+    assert_eq!(backend.open_credential_id(bob, &RP, &id), Ok(None));
+    assert_eq!(
+        backend.open_credential_id(alice, &RpIdHash([0; 32]), &id),
+        Ok(None)
+    );
+    let der = backend
+        .sign(alice, &blobs, &RP, GateKind::Uv, &[0x5c; 32])
+        .expect("sign");
+    assert!(!der.is_empty());
+
+    backend.store_resident_entries(alice, &[]).expect("delete");
+    assert_eq!(
+        backend.open_credential_id(alice, &RP, &id),
+        Ok(None),
+        "deleted"
+    );
     std::fs::remove_dir_all(dir).expect("cleanup");
 }
 

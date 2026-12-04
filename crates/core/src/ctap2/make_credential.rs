@@ -1,7 +1,7 @@
 //! authenticatorMakeCredential (CTAP 2.1 §6.1, M2-06..09).
 
 use passkey_tpm_wire::cbor::{self, Value};
-use passkey_tpm_wire::resident::{self, ResidentEntry};
+use passkey_tpm_wire::resident::{self, ResidentEntry, ResidentKey};
 
 use super::authn::{AuthCheck, Authenticator, Pending, PendingKind, Step, UserInfo, Verification};
 use super::common::{
@@ -271,10 +271,14 @@ impl<T: TpmOps> Authenticator<T> {
             .tpm
             .create_credential(uid, &r.rp_id_hash, APPLIED_CRED_PROTECT, r.hmac_secret)
             .map_err(map_tpm_error)?;
-        let id = self
-            .tpm
-            .credential_id(uid, &r.rp_id_hash, &blobs)
-            .map_err(map_tpm_error)?;
+        // Discoverable credentials keep their blobs in the resident store and give the RP a
+        // short handle: some RPs silently truncate long IDs (passkey-tpm#18).
+        let id = if r.resident {
+            self.tpm.handle_credential_id(uid, &r.rp_id_hash)
+        } else {
+            self.tpm.credential_id(uid, &r.rp_id_hash, &blobs)
+        }
+        .map_err(map_tpm_error)?;
         let (x, y) = self.tpm.public_key(&blobs).map_err(map_tpm_error)?;
         let id_len = u16::try_from(id.len()).map_err(|_| status::OTHER)?;
 
@@ -318,6 +322,7 @@ impl<T: TpmOps> Authenticator<T> {
                 user_display_name: r.user_display_name.clone(),
                 credential_id: id.clone(),
                 created: now_unix(),
+                key: ResidentKey::Stored(blobs),
             };
             resident::upsert(&mut entries, entry).map_err(|_| status::KEY_STORE_FULL)?;
             self.tpm

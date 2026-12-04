@@ -1,16 +1,24 @@
-//! Credential ID format, version 2.
-//!
-//! A non-discoverable credential ID carries the TPM-wrapped key blobs; relying parties
-//! store it and hand it back on assertion. The TPM protects confidentiality and integrity of
-//! the private blobs, and the key's policy binds it to the RP and the user (ADR 0003), so this
-//! format holds no secrets and no rpId or uid.
+//! Credential ID formats.
 //!
 //! `credential ID = body ‖ tag`, where `tag` is a 16-byte MAC over `rpIdHash ‖ body` keyed
 //! with a per-user secret held by the broker (computed in `passkey-tpm-tpm`). The tag lets the
 //! broker recognise its own credentials for this user and RP before asking for a gesture; it
 //! is an index, not the security boundary, which remains the TPM policy.
 //!
-//! Body:
+//! The first body byte selects the form ([`IdBody`]):
+//!
+//! - **Blobs, version 2** (non-discoverable credentials): the body carries the TPM-wrapped key
+//!   blobs, so relying parties store them and hand them back on assertion and the broker
+//!   keeps no state. The TPM protects confidentiality and integrity of the private blobs, and
+//!   the key's policy binds it to the RP and the user (ADR 0003), so this form holds no
+//!   secrets and no rpId or uid. It is 270-650 bytes: legal (WebAuthn allows 1023) but larger
+//!   than some relying parties store.
+//! - **Handle, version 3** (discoverable credentials): a random 16-byte handle; the blobs live
+//!   in the user's resident store next to the rest of the credential (see
+//!   [`crate::resident`]). 33 bytes in all, so relying parties with short ID columns keep it
+//!   intact.
+//!
+//! Blobs body:
 //!
 //! ```text
 //! u8  version = 2
@@ -20,10 +28,24 @@
 //! [TPM2B hmac_uv public, TPM2B hmac_uv private,
 //!  TPM2B hmac_nouv public, TPM2B hmac_nouv private]   if bit 2 is set
 //! ```
+//!
+//! Handle body:
+//!
+//! ```text
+//! u8        version = 3
+//! [u8; 16]  handle    random
+//! ```
 
 use crate::reader::{Reader, Truncated};
 
+/// Body version of the blobs form.
 pub const VERSION: u8 = 2;
+/// Body version of the handle form.
+pub const HANDLE_VERSION: u8 = 3;
+/// Length of the random handle.
+pub const HANDLE_LEN: usize = 16;
+/// Length of a handle body: version byte and handle.
+pub const HANDLE_BODY_LEN: usize = 1 + HANDLE_LEN;
 /// WebAuthn L3 limits credential IDs to 1023 bytes.
 pub const MAX_LEN: usize = 1023;
 /// Length of the trailing MAC tag.
@@ -164,6 +186,48 @@ impl CredBlobs {
     }
 }
 
+/// What a credential ID body holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdBody {
+    /// The key blobs themselves (non-discoverable credentials).
+    Blobs(CredBlobs),
+    /// A handle to blobs kept in the resident store (discoverable credentials).
+    Handle([u8; HANDLE_LEN]),
+}
+
+impl IdBody {
+    /// Serialises to a credential ID body.
+    ///
+    /// # Errors
+    /// As [`CredBlobs::encode`]; the handle form never fails.
+    pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
+        match self {
+            Self::Blobs(blobs) => blobs.encode(),
+            Self::Handle(handle) => {
+                let mut out = Vec::with_capacity(HANDLE_BODY_LEN);
+                out.push(HANDLE_VERSION);
+                out.extend_from_slice(handle);
+                Ok(out)
+            }
+        }
+    }
+
+    /// Parses a credential ID body received from a relying party.
+    ///
+    /// # Errors
+    /// Any [`DecodeError`]; never panics on any input.
+    pub fn decode(body: &[u8]) -> Result<Self, DecodeError> {
+        match body.split_first() {
+            Some((&HANDLE_VERSION, rest)) => match <[u8; HANDLE_LEN]>::try_from(rest) {
+                Ok(handle) => Ok(Self::Handle(handle)),
+                Err(_) if rest.len() < HANDLE_LEN => Err(DecodeError::Truncated),
+                Err(_) => Err(DecodeError::TrailingBytes),
+            },
+            _ => CredBlobs::decode(body).map(Self::Blobs),
+        }
+    }
+}
+
 /// Appends `tag` to an encoded body.
 ///
 /// # Errors
@@ -242,6 +306,18 @@ mod proofs {
         let buf: [u8; N] = kani::any();
         let len: usize = kani::any_where(|l| *l <= N);
         let _ = CredBlobs::decode(&buf[..len]);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn id_body_decode_never_panics_and_handles_are_exact() {
+        let buf: [u8; 18] = kani::any();
+        let len: usize = kani::any_where(|l| *l <= 18);
+        if let Ok(IdBody::Handle(h)) = IdBody::decode(&buf[..len]) {
+            assert_eq!(len, HANDLE_BODY_LEN);
+            assert_eq!(buf[0], HANDLE_VERSION);
+            assert_eq!(&buf[1..HANDLE_BODY_LEN], h.as_slice());
+        }
     }
 
     #[kani::proof]
@@ -356,6 +432,31 @@ mod tests {
     }
 
     #[test]
+    fn handle_bodies_round_trip_and_reject_bad_lengths() {
+        let body = IdBody::Handle([9; HANDLE_LEN]);
+        let bytes = body.encode().unwrap();
+        assert_eq!(bytes.len(), HANDLE_BODY_LEN);
+        assert_eq!(bytes[0], HANDLE_VERSION);
+        assert_eq!(IdBody::decode(&bytes), Ok(body));
+        let id = join_id(&bytes, &[0; TAG_LEN]).unwrap();
+        // Short enough for relying parties that store base64url IDs in 64 characters.
+        assert!(id.len().div_ceil(3) * 4 <= 64);
+        assert_eq!(
+            IdBody::decode(&bytes[..HANDLE_BODY_LEN - 1]),
+            Err(DecodeError::Truncated)
+        );
+        let mut long = bytes.clone();
+        long.push(0);
+        assert_eq!(IdBody::decode(&long), Err(DecodeError::TrailingBytes));
+        let blobs = sample(true);
+        assert_eq!(
+            IdBody::decode(&blobs.encode().unwrap()),
+            Ok(IdBody::Blobs(blobs))
+        );
+        assert_eq!(IdBody::decode(&[]), Err(DecodeError::Truncated));
+    }
+
+    #[test]
     fn join_and_split_round_trip() {
         let body = sample(true).encode().unwrap();
         let id = join_id(&body, &[7; TAG_LEN]).unwrap();
@@ -406,6 +507,7 @@ mod tests {
         #[test]
         fn decode_never_panics_on_arbitrary_bytes(bytes in prop::collection::vec(any::<u8>(), 0..1100)) {
             let _ = CredBlobs::decode(&bytes);
+            let _ = IdBody::decode(&bytes);
         }
     }
 }

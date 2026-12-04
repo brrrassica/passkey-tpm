@@ -4,7 +4,7 @@
 //! decision through key policies, so a bug on either side alone can't release a signature.
 
 pub use passkey_tpm_wire::credid::{CredBlobs, CredProtect};
-pub use passkey_tpm_wire::resident::ResidentEntry;
+pub use passkey_tpm_wire::resident::{ResidentEntry, ResidentKey};
 
 pub use crate::gates::GateKind;
 
@@ -59,7 +59,17 @@ pub trait TpmOps {
         blobs: &CredBlobs,
     ) -> Result<Vec<u8>, TpmError>;
 
-    /// Parses a credential ID from a relying party. `Ok(None)` if it isn't one of `uid`'s
+    /// A new short credential ID for a discoverable credential, tagged for `uid` and `rp`:
+    /// a random handle, while the blobs go into the resident entry
+    /// ([`ResidentKey::Stored`]). Keeps IDs short enough for relying parties that store
+    /// only a few hundred characters of them.
+    ///
+    /// # Errors
+    /// [`TpmError::Unavailable`] if the user's state can't be loaded or there's no randomness.
+    fn handle_credential_id(&mut self, uid: Uid, rp: &RpIdHash) -> Result<Vec<u8>, TpmError>;
+
+    /// Parses a credential ID from a relying party, looking handle IDs up in the resident
+    /// store. `Ok(None)` if it isn't one of `uid`'s
     /// credentials for `rp` (wrong tag, foreign or malformed ID). Constant-time tag check.
     ///
     /// # Errors

@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use passkey_tpm_core::tpm_iface::{
-    CredBlobs, CredProtect, GateKind, ResidentEntry, RpIdHash, TpmError, TpmOps, Uid,
+    CredBlobs, CredProtect, GateKind, ResidentEntry, ResidentKey, RpIdHash, TpmError, TpmOps, Uid,
 };
-use passkey_tpm_wire::credid::{split_id, TAG_LEN};
+use passkey_tpm_wire::credid::{split_id, IdBody, HANDLE_LEN, TAG_LEN};
 use passkey_tpm_wire::gatestore::GateStore;
 use tss_esapi::constants::CapabilityType;
 use tss_esapi::structures::CapabilityData;
@@ -373,6 +373,18 @@ impl TpmOps for TpmBackend {
         })
     }
 
+    fn handle_credential_id(
+        &mut self,
+        uid: Uid,
+        rp: &RpIdHash,
+    ) -> std::result::Result<Vec<u8>, TpmError> {
+        let mut handle = [0u8; HANDLE_LEN];
+        getrandom::fill(&mut handle).map_err(|_| TpmError::Unavailable)?;
+        self.with_existing_user(uid, Err(TpmError::Unavailable), |_, _, user| {
+            credtag::seal_handle(&user.store.cred_mac_key.0, rp, &handle)
+        })
+    }
+
     fn open_credential_id(
         &mut self,
         uid: Uid,
@@ -382,9 +394,23 @@ impl TpmOps for TpmBackend {
         if self.is_revoked(uid, id)? {
             return Ok(None);
         }
-        self.with_existing_user(uid, Ok(None), |_, _, user| {
+        let body = self.with_existing_user(uid, Ok(None), |_, _, user| {
             Ok(credtag::open(&user.store.cred_mac_key.0, rp, id))
-        })
+        })?;
+        match body {
+            None => Ok(None),
+            Some(IdBody::Blobs(blobs)) => Ok(Some(blobs)),
+            // A handle: the blobs are in the resident entry with exactly this ID. Gone once
+            // the entry is deleted or replaced.
+            Some(IdBody::Handle(_)) => Ok(self
+                .resident_entries(uid)?
+                .into_iter()
+                .find(|e| e.credential_id == id)
+                .and_then(|e| match e.key {
+                    ResidentKey::Stored(blobs) => Some(blobs),
+                    ResidentKey::InCredentialId => None,
+                })),
+        }
     }
 
     fn public_key(

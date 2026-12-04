@@ -1,13 +1,18 @@
 //! Discoverable credential store `resident.v1` (MVP-2 task R, M2-09, M2-11).
 //!
-//! Per-user metadata for discoverable (`rk: true`) credentials, kept by the broker under
-//! `/var/lib/passkey-tpm/<uid>/` with mode 0600. It holds no secrets: the credential IDs
-//! carry TPM-wrapped blobs whose policy binds them to the RP and the user (see
-//! [`crate::credid`]).
+//! Per-user discoverable (`rk: true`) credentials, kept by the broker under
+//! `/var/lib/passkey-tpm/<uid>/` with mode 0600. It holds no secrets: the key blobs, here or
+//! in the credential ID, are TPM-wrapped and their policy binds them to the RP and the user
+//! (see [`crate::credid`]).
+//!
+//! Since version 2 a new discoverable credential gets a short handle ID and its blobs are
+//! stored here ([`ResidentKey::Stored`]), so relying parties never see a long ID. Entries
+//! from version 1 keep their blobs-form ID ([`ResidentKey::InCredentialId`]); version 1
+//! files are still read and are rewritten as version 2 on the next change.
 //!
 //! ```text
 //! b"PKTR"  magic
-//! u8       version = 1
+//! u8       version = 2 (1 is read too)
 //! u16      entry count (big-endian, <= MAX_ENTRIES)
 //! per entry:
 //!   u16-len rp_id              UTF-8, 1..=253 bytes
@@ -17,6 +22,8 @@
 //!   u16-len user_display_name  UTF-8, 0..=64 bytes
 //!   u16-len credential_id      1..=1023 bytes
 //!   u64     created            unix seconds, big-endian
+//!   u16-len key                0 bytes: blobs are in credential_id; otherwise the
+//!                              blobs-form body (version 2 files only)
 //! ```
 //!
 //! Invariants enforced by both [`encode`] and [`decode`]: at most [`MAX_ENTRIES`] entries,
@@ -25,10 +32,14 @@
 
 use core::ops::RangeInclusive;
 
+use crate::credid::{CredBlobs, MAX_BODY_LEN};
 use crate::reader::{Reader, Truncated};
 
 pub const MAGIC: [u8; 4] = *b"PKTR";
-pub const VERSION: u8 = 1;
+/// Version written by [`encode`].
+pub const VERSION: u8 = 2;
+/// Version before stored key blobs; [`decode`] still reads it.
+pub const VERSION_1: u8 = 1;
 /// At most this many discoverable credentials per user.
 pub const MAX_ENTRIES: usize = 64;
 /// DNS names are at most 253 bytes.
@@ -44,6 +55,7 @@ const RP_ID: RangeInclusive<usize> = 1..=MAX_RP_ID_LEN;
 const NAME: RangeInclusive<usize> = 0..=MAX_NAME_LEN;
 const USER_ID: RangeInclusive<usize> = 1..=MAX_USER_ID_LEN;
 const CREDENTIAL_ID: RangeInclusive<usize> = 1..=MAX_CREDENTIAL_ID_LEN;
+const KEY: RangeInclusive<usize> = 0..=MAX_BODY_LEN;
 
 const HEADER_LEN: usize = 4 + 1 + 2;
 const MAX_ENTRY_LEN: usize = 6 * 2
@@ -53,7 +65,9 @@ const MAX_ENTRY_LEN: usize = 6 * 2
     + MAX_NAME_LEN
     + MAX_NAME_LEN
     + MAX_CREDENTIAL_ID_LEN
-    + 8;
+    + 8
+    + 2
+    + MAX_BODY_LEN;
 /// Largest valid file: a full store with every field at its maximum length.
 pub const MAX_LEN: usize = HEADER_LEN + MAX_ENTRIES * MAX_ENTRY_LEN;
 
@@ -68,6 +82,17 @@ pub struct ResidentEntry {
     pub credential_id: Vec<u8>,
     /// Creation time, unix seconds.
     pub created: u64,
+    /// Where the credential's key blobs are.
+    pub key: ResidentKey,
+}
+
+/// Where a discoverable credential's TPM key blobs are kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResidentKey {
+    /// In the credential ID (blobs form; entries written by version 1).
+    InCredentialId,
+    /// In this entry; the credential ID is a handle.
+    Stored(CredBlobs),
 }
 
 impl ResidentEntry {
@@ -87,6 +112,8 @@ pub enum DecodeError {
     InvalidUtf8,
     DuplicateUser,
     DuplicateCredential,
+    /// The stored key blobs don't parse.
+    InvalidKey,
     TrailingBytes,
 }
 
@@ -167,6 +194,11 @@ pub fn encode(entries: &[ResidentEntry]) -> Result<Vec<u8>, EncodeError> {
         put_field(&mut out, e.user_display_name.as_bytes(), &NAME)?;
         put_field(&mut out, &e.credential_id, &CREDENTIAL_ID)?;
         out.extend_from_slice(&e.created.to_be_bytes());
+        let key = match &e.key {
+            ResidentKey::InCredentialId => Vec::new(),
+            ResidentKey::Stored(blobs) => blobs.encode().map_err(|_| EncodeError::FieldLength)?,
+        };
+        put_field(&mut out, &key, &KEY)?;
     }
     Ok(out)
 }
@@ -191,6 +223,16 @@ fn u64_be(r: &mut Reader<'_>) -> Result<u64, DecodeError> {
     Ok(u64::from_be_bytes(array))
 }
 
+fn key(r: &mut Reader<'_>) -> Result<ResidentKey, DecodeError> {
+    let bytes = field(r, &KEY)?;
+    if bytes.is_empty() {
+        return Ok(ResidentKey::InCredentialId);
+    }
+    CredBlobs::decode(bytes)
+        .map(ResidentKey::Stored)
+        .map_err(|_| DecodeError::InvalidKey)
+}
+
 /// Parses a store read from disk. A corrupt file is an error, never an empty store.
 ///
 /// # Errors
@@ -203,7 +245,8 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<ResidentEntry>, DecodeError> {
     if r.take(4)? != MAGIC.as_slice() {
         return Err(DecodeError::BadMagic);
     }
-    if r.u8()? != VERSION {
+    let version = r.u8()?;
+    if version != VERSION && version != VERSION_1 {
         return Err(DecodeError::UnknownVersion);
     }
     let count = usize::from(r.u16_be()?);
@@ -220,6 +263,11 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<ResidentEntry>, DecodeError> {
             user_display_name: text(&mut r, &NAME)?,
             credential_id: field(&mut r, &CREDENTIAL_ID)?.to_vec(),
             created: u64_be(&mut r)?,
+            key: if version == VERSION_1 {
+                ResidentKey::InCredentialId
+            } else {
+                key(&mut r)?
+            },
         };
         check_unique(&entries, &e).map_err(|kind| match kind {
             Duplicate::User => DecodeError::DuplicateUser,
@@ -321,6 +369,7 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credid::{CredProtect, KeyBlobs};
     use proptest::prelude::*;
 
     fn entry(rp: &str, user: &[u8], cred: &[u8], created: u64) -> ResidentEntry {
@@ -332,13 +381,28 @@ mod tests {
             user_display_name: "Alice Ação".to_owned(),
             credential_id: cred.to_vec(),
             created,
+            key: ResidentKey::InCredentialId,
         }
+    }
+
+    fn stored(public_len: usize, private_len: usize) -> ResidentKey {
+        ResidentKey::Stored(CredBlobs {
+            protect: CredProtect::UvRequired,
+            key: KeyBlobs {
+                public: vec![1; public_len],
+                private: vec![2; private_len],
+            },
+            hmac: None,
+        })
     }
 
     fn sample() -> Vec<ResidentEntry> {
         vec![
             entry("example.com", b"u1", b"c1", 10),
-            entry("example.org", b"u1", b"c2", 20),
+            ResidentEntry {
+                key: stored(40, 60),
+                ..entry("example.org", b"u1", b"c2", 20)
+            },
         ]
     }
 
@@ -361,6 +425,7 @@ mod tests {
             push_field(&mut out, f);
         }
         out.extend_from_slice(&7u64.to_be_bytes());
+        push_field(&mut out, b"");
         out
     }
 
@@ -390,6 +455,8 @@ mod tests {
                     user_display_name: "d".repeat(MAX_NAME_LEN),
                     credential_id: cred,
                     created: u64::MAX,
+                    // Blobs body of exactly MAX_BODY_LEN: version, flags, two TPM2Bs.
+                    key: stored(500, MAX_BODY_LEN - 6 - 500),
                 }
             })
             .collect();
@@ -405,7 +472,7 @@ mod tests {
         magic[0] = b'X';
         assert_eq!(decode(&magic), Err(DecodeError::BadMagic));
         let mut version = good.clone();
-        version[4] = 2;
+        version[4] = 9;
         assert_eq!(decode(&version), Err(DecodeError::UnknownVersion));
         let too_many = u16::try_from(MAX_ENTRIES + 1).unwrap();
         assert_eq!(decode(&header(too_many)), Err(DecodeError::TooManyEntries));
@@ -456,6 +523,29 @@ mod tests {
     }
 
     #[test]
+    fn reads_version_1_and_rejects_bad_keys() {
+        // Version 1: no key field; blobs are in the credential ID.
+        let mut v1 = MAGIC.to_vec();
+        v1.push(VERSION_1);
+        v1.extend_from_slice(&1u16.to_be_bytes());
+        for f in GOOD {
+            push_field(&mut v1, f);
+        }
+        v1.extend_from_slice(&7u64.to_be_bytes());
+        let entries = decode(&v1).unwrap();
+        assert_eq!(entries[0].key, ResidentKey::InCredentialId);
+        // Rewritten as version 2, it reads back the same.
+        let v2 = encode(&entries).unwrap();
+        assert_eq!(v2[4], VERSION);
+        assert_eq!(decode(&v2), Ok(entries));
+
+        let mut bad_key = raw(GOOD);
+        bad_key.truncate(bad_key.len() - 2);
+        push_field(&mut bad_key, &[9, 9, 9]);
+        assert_eq!(decode(&bad_key), Err(DecodeError::InvalidKey));
+    }
+
+    #[test]
     fn invalid_utf8_rejected_in_every_text_field() {
         for index in [0, 1, 3, 4] {
             let mut fields = GOOD;
@@ -481,6 +571,7 @@ mod tests {
                     push_field(&mut out, f);
                 }
                 out.extend_from_slice(&1u64.to_be_bytes());
+                push_field(&mut out, b"");
             }
             out
         };
@@ -605,6 +696,7 @@ mod tests {
             "[ -~éç€😀]{0,16}",
             prop::collection::vec(any::<u8>(), 1..=200),
             any::<u64>(),
+            any::<bool>(),
         )
             .prop_map(
                 |(
@@ -615,6 +707,7 @@ mod tests {
                     user_display_name,
                     credential_id,
                     created,
+                    stored_key,
                 )| {
                     ResidentEntry {
                         rp_id,
@@ -624,6 +717,11 @@ mod tests {
                         user_display_name,
                         credential_id,
                         created,
+                        key: if stored_key {
+                            stored(90, 126)
+                        } else {
+                            ResidentKey::InCredentialId
+                        },
                     }
                 },
             )
