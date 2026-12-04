@@ -17,6 +17,8 @@
 //! trailing bytes, and anything exceeding [`MAX_INPUT`], [`MAX_DEPTH`] or [`MAX_ITEMS`].
 //! Map key order is *not* checked on decode (requests from platforms are taken liberally).
 
+use std::borrow::Cow;
+
 use crate::reader::{Reader, Truncated};
 
 /// Largest accepted encoded message, in bytes.
@@ -539,9 +541,11 @@ enum Frame<'a> {
     Map {
         entries: Vec<(Value, Value)>,
         count: usize,
-        /// Raw encodings of the keys seen so far. Heads are canonical, so two keys are
-        /// equal values exactly when their encodings are equal bytes.
-        keys: Vec<&'a [u8]>,
+        /// Canonical encodings of the keys seen so far: two keys are equal values exactly
+        /// when these bytes are equal. Scalar keys are borrowed as received (decoding only
+        /// accepts shortest heads, so their encoding is already canonical); array and map
+        /// keys are re-encoded, because their entries may arrive in any order.
+        keys: Vec<Cow<'a, [u8]>>,
         /// A decoded key waiting for its value.
         pending: Option<Value>,
         /// Reader position at the start of the key currently being decoded.
@@ -568,10 +572,14 @@ impl<'a> Frame<'a> {
                         .checked_sub(r.remaining())
                         .ok_or(CborError::Truncated)?;
                     let raw = key_start.clone().take(used)?;
-                    if keys.contains(&raw) {
+                    let canonical = match value {
+                        Value::Array(_) | Value::Map(_) => Cow::Owned(encode(&value)),
+                        _ => Cow::Borrowed(raw),
+                    };
+                    if keys.contains(&canonical) {
                         return Err(CborError::DuplicateKey);
                     }
-                    keys.push(raw);
+                    keys.push(canonical);
                     *pending = Some(value);
                 }
             },
@@ -1194,6 +1202,24 @@ mod tests {
     #[test]
     fn rejects_duplicate_keys() {
         assert_eq!(decode(&hex("a201020103")), Err(CborError::DuplicateKey));
+        // Map and array keys that differ only in entry order are the same value (nightly
+        // cbor_decode crash): {{1: 0, 2: 0}: 0, {2: 0, 1: 0}: 0} and the same inside arrays.
+        assert_eq!(
+            decode(&hex("a2a20100020000a20200010000")),
+            Err(CborError::DuplicateKey)
+        );
+        assert_eq!(
+            decode(&hex("a281a2010002000081a20200010000")),
+            Err(CborError::DuplicateKey)
+        );
+        // The nightly fuzz crash itself: whatever decode accepts must re-encode to input
+        // that decodes again.
+        let crash = hex("a7a3208061006104000041a200800100a2000024a211303b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b4c000000a300002080610061040024a211303b3b3b3b3b3b3b3b3bf5f5f5");
+        if let Ok(v) = decode(&crash) {
+            assert!(decode(&encode(&v)).is_ok());
+        }
+        // Different composite keys are still fine.
+        assert!(decode(&hex("a2a20100020000a20100020100")).is_ok());
         assert_eq!(decode(&hex("a261610161610f")), Err(CborError::DuplicateKey));
     }
 
