@@ -218,9 +218,10 @@ pub const FIDO_REPORT_DESCRIPTOR: &[u8] = &[
 pub const FIDO_DEVICE_NAME: &str = "passkey-tpm";
 /// pid.codes open-source vendor ID.
 pub const FIDO_VENDOR_ID: u32 = 0x1209;
-/// pid.codes test product ID, shared by open-source FIDO projects. Hosts find the device by
-/// its FIDO usage page (0xF1D0), not by this ID; a dedicated ID is listed in the known issues
-/// until pid.codes assigns one.
+/// Product ID inherited from tpm-fido. pid.codes registers 1209:F1D0 to another project
+/// ("Pi Zero Security Key"); passkey-tpm has requested its own ID and switches to it once
+/// assigned (listed in the known issues). Hosts find the device by its FIDO usage page
+/// (0xF1D0), not by this ID.
 pub const FIDO_PRODUCT_ID: u32 = 0xF1D0;
 
 /// Parameters for the passkey-tpm virtual FIDO authenticator.
