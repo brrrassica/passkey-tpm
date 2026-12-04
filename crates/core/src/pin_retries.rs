@@ -30,6 +30,21 @@ impl PinRetries {
         PinRetries { remaining: MAX_PIN_RETRIES }
     }
 
+    /// The counter as persisted. A value above [`MAX_PIN_RETRIES`] can only come from a
+    /// corrupt store and fails closed: the PIN counts as blocked.
+    pub fn from_stored(n: u8) -> (r: Self)
+        ensures
+            r.wf(),
+            n <= MAX_PIN_RETRIES ==> r.view() == n as nat,
+            n > MAX_PIN_RETRIES ==> r.view() == 0,
+    {
+        if n <= MAX_PIN_RETRIES {
+            PinRetries { remaining: n }
+        } else {
+            PinRetries { remaining: 0 }
+        }
+    }
+
     pub fn remaining(&self) -> (n: u8)
         ensures
             n as nat == self.view(),
@@ -93,5 +108,16 @@ mod tests {
         assert_eq!(r.remaining(), 0);
         r.reset();
         assert_eq!(r.remaining(), MAX_PIN_RETRIES);
+    }
+
+    #[test]
+    fn from_stored_fails_closed() {
+        assert_eq!(PinRetries::from_stored(3).remaining(), 3);
+        assert_eq!(
+            PinRetries::from_stored(MAX_PIN_RETRIES).remaining(),
+            MAX_PIN_RETRIES
+        );
+        assert!(PinRetries::from_stored(MAX_PIN_RETRIES + 1).is_blocked());
+        assert!(PinRetries::from_stored(u8::MAX).is_blocked());
     }
 }

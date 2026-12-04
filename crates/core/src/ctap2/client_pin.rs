@@ -10,7 +10,7 @@ use super::common::{
 };
 use super::state::IssuedToken;
 use crate::pin_protocol::{self, Protocol, SharedSecret};
-use crate::pin_retries::MAX_PIN_RETRIES;
+use crate::pin_retries::PinRetries;
 use crate::token::{PinUvAuthToken, TokenGrant, PERM_GA, PERM_MC, SUPPORTED_PERMS};
 use crate::tpm_iface::{TpmError, TpmOps, Uid};
 
@@ -71,10 +71,11 @@ impl<T: TpmOps> Authenticator<T> {
         let protocol = opt_uint(get(&req, 1))?;
         match ClientPinSub::from_code(subcommand) {
             Some(ClientPinSub::GetPinRetries) => {
-                let retries = self.tpm.pin_retries(uid).map_err(map_tpm_error)?;
+                let retries =
+                    PinRetries::from_stored(self.tpm.pin_retries(uid).map_err(map_tpm_error)?);
                 Ok(Step::Done(ok(&Value::Map(vec![(
                     int(3),
-                    Value::Uint(u64::from(retries)),
+                    Value::Uint(u64::from(retries.remaining())),
                 )]))))
             }
             Some(ClientPinSub::GetUvRetries) => {
@@ -160,7 +161,7 @@ impl<T: TpmOps> Authenticator<T> {
             .change_pin(uid, None, &hash)
             .map_err(map_tpm_error)?;
         self.tpm
-            .set_pin_retries(uid, MAX_PIN_RETRIES)
+            .set_pin_retries(uid, PinRetries::new().remaining())
             .map_err(map_tpm_error)?;
         Ok(ok_empty())
     }
@@ -177,15 +178,19 @@ impl<T: TpmOps> Authenticator<T> {
         if !self.pin_is_set(uid)? {
             return Err(status::PIN_NOT_SET);
         }
-        let retries = self.tpm.pin_retries(uid).map_err(map_tpm_error)?;
-        if retries == 0 {
+        // The verified counter (pin_retries.rs) does every decrement and reset (HARD-16).
+        let stored = PinRetries::from_stored(self.tpm.pin_retries(uid).map_err(map_tpm_error)?);
+        if stored.is_blocked() {
             return Err(status::PIN_BLOCKED);
         }
         if self.user(uid).mismatches.blocked() {
             return Err(status::PIN_AUTH_BLOCKED);
         }
-        let left = retries.saturating_sub(1);
-        self.tpm.set_pin_retries(uid, left).map_err(map_tpm_error)?;
+        let mut left = stored;
+        left.consume();
+        self.tpm
+            .set_pin_retries(uid, left.remaining())
+            .map_err(map_tpm_error)?;
         // Malformed `pinHashEnc`: the TPM never compared the PIN, so the attempt
         // wasn't made — refund the decrement instead of letting an unauthenticated
         // caller burn retries toward PIN_BLOCKED (HARD-01).
@@ -202,7 +207,7 @@ impl<T: TpmOps> Authenticator<T> {
         let hash = match parsed {
             Ok(hash) => hash,
             Err(_) => {
-                let _ = self.tpm.set_pin_retries(uid, retries);
+                let _ = self.tpm.set_pin_retries(uid, stored.remaining());
                 return Err(status::INVALID_PARAMETER);
             }
         };
@@ -211,7 +216,7 @@ impl<T: TpmOps> Authenticator<T> {
                 // The PIN was verified. A failed refund write only leaves a stale
                 // low counter — the safe direction — and must never turn a correct
                 // entry into a failure that burns retries (HARD-04).
-                let _ = self.tpm.set_pin_retries(uid, MAX_PIN_RETRIES);
+                let _ = self.tpm.set_pin_retries(uid, PinRetries::new().remaining());
                 self.user(uid).mismatches.reset();
                 Ok(hash)
             }
@@ -219,7 +224,7 @@ impl<T: TpmOps> Authenticator<T> {
                 let state = self.user(uid);
                 state.regenerate_key_agreement();
                 let blocked = state.mismatches.record();
-                Err(if left == 0 {
+                Err(if left.is_blocked() {
                     status::PIN_BLOCKED
                 } else if blocked {
                     status::PIN_AUTH_BLOCKED
@@ -231,7 +236,7 @@ impl<T: TpmOps> Authenticator<T> {
                 // The TPM never compared the PIN (DA lockout, TPM gone): the attempt wasn't
                 // made, so give the retry back. A lockout maps to PIN_AUTH_BLOCKED (temporary).
                 self.tpm
-                    .set_pin_retries(uid, retries)
+                    .set_pin_retries(uid, stored.remaining())
                     .map_err(map_tpm_error)?;
                 Err(map_tpm_error(e))
             }

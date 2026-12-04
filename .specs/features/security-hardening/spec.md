@@ -1,7 +1,7 @@
 # Security Hardening (code review 2026-10-04) — Specification
 
 **Size:** Large (multi-component: agent, broker, core, tpm, packaging)
-**Status:** 18 of 21 Verified (2026-11-04). Open: HARD-10 (G4), HARD-13 (G3), HARD-16 (PinRetries); HARD-21 (PKGBUILD checksum) is done at tag time.
+**Status:** 19 of 21 Verified (2026-12-04). Open: HARD-10 (G4), HARD-13 (G3); HARD-21 (PKGBUILD checksum) is done at tag time.
 **Source:** read-only code review of `main` @ a81da2f, 2026-10-04. The two High findings (F1 session isolation, F3 fprintd activation) were re-checked against the code; the rest must be re-confirmed at the start of their task (write the failing test first).
 
 ## Problem Statement
@@ -125,7 +125,7 @@ The review found a cross-user path on multi-seat / fast-user-switching machines,
 | HARD-13 | Reset window | P3 | F13 | Tasks (G3) | Pending |
 | HARD-14 | credMgmt auth order | P3 | F14 | Execute | Verified (unit) |
 | HARD-15 | credMgmt raw-bytes MAC | P3 | F15 | Execute | Verified (unit + proptest + fuzz target) |
-| HARD-16 | Use verified `PinRetries` | P3 | F16 | Tasks | Pending |
+| HARD-16 | Use verified `PinRetries` | P3 | F16 | Execute | Verified (Verus + unit) |
 | HARD-17 | Zeroize secrets | P3 | F17 | Execute | Verified (unit (type-pinned)) |
 | HARD-18 | CLI user remove vs cache | P3 | F18 | Execute | Verified (unit + private bus) |
 | HARD-19 | fsutil temp cleanup | P3 | F19 | Execute | Verified (unit) |
