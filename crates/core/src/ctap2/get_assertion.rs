@@ -11,7 +11,7 @@ use super::common::{
     NEXT_ASSERTION_TIMEOUT_MS,
 };
 use super::state::{Found, HmacRequest, NextAssertion};
-use crate::evidence::{auth_data, UvEvidence};
+use crate::evidence::{auth_data, UvEvidence, UvMethod};
 use crate::token::PERM_GA;
 use crate::tpm_iface::{RpIdHash, TpmOps, Uid};
 use zeroize::Zeroizing;
@@ -193,6 +193,7 @@ impl<T: TpmOps> Authenticator<T> {
                 client_data_hash: r.client_data_hash,
                 remaining: r.found,
                 started_ms: now_ms,
+                uv_from_token: ev.method() == UvMethod::PinUvAuthToken,
             });
         }
         Ok(response)
@@ -210,7 +211,14 @@ impl<T: TpmOps> Authenticator<T> {
         }
         let found = next.remaining.remove(0);
         // The user was verified for this getAssertion; the same verification covers the
-        // remaining accounts (CTAP 2.1 §6.3), still through the UV gate.
+        // remaining accounts (CTAP 2.1 §6.3). When that verification came from a
+        // pinUvAuthToken, it must still be the live token for this batch: a token
+        // invalidated, re-issued, or expired since it started must not lend its UV flag to
+        // the remaining assertions (UV #2, HARD-12 — the same stale-token completion
+        // `complete` revalidates for presence-only batches).
+        if next.uv_from_token {
+            self.token_still_allows(uid, PERM_GA, Some(&next.rp_id_hash), now_ms)?;
+        }
         let ev = UvEvidence::from_token(uid.0);
         // A transient TPM failure must not destroy the cursor: put the popped credential
         // back so the platform can retry without restarting the whole getAssertion.

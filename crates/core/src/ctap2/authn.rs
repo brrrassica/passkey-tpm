@@ -159,7 +159,7 @@ impl<T: TpmOps> Authenticator<T> {
     /// operation's permission, and still permit this relying party (UV #2, HARD-12).
     /// A PIN change or reset invalidates the token while the gesture is pending, and the
     /// pending operation must not revive it.
-    fn token_still_allows(
+    pub(super) fn token_still_allows(
         &mut self,
         uid: Uid,
         perm: u8,
