@@ -1548,6 +1548,113 @@ fn failed_next_assertion_keeps_the_remaining_credentials() {
     );
 }
 
+/// The batch's UV came from a pinUvAuthToken; completing a pending getTokenUsingUv after
+/// the first assertion invalidates (and replaces) that token, so the remaining assertions
+/// must not be completed with the dead token's UV flag (UV #2, HARD-12).
+#[test]
+fn invalidated_token_aborts_the_pending_assertion_batch() {
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let _first = register(&mut a, vec![rk.clone()]);
+    let mut params = mc_params(vec![rk]);
+    params[2] = (
+        int(3),
+        Value::Map(vec![
+            (text("id"), Value::Bytes(vec![8; 16])),
+            (text("name"), text("bob")),
+        ]),
+    );
+    let step = prep(&mut a, ALICE, &req(cmd::MAKE_CREDENTIAL, params));
+    body(&touch(&mut a, ALICE, step));
+
+    set_pin(&mut a, ALICE, Protocol::Two);
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    // A getTokenUsingUv waits for its fingerprint while the batch runs under the PIN
+    // token this PIN re-issuance already invalidated.
+    let token_pending = need_uv(prep(&mut a, ALICE, &p.token_using_uv(0x02, RP)));
+    let token = p.decrypt_token(&done(prep(
+        &mut a,
+        ALICE,
+        &p.token_using_pin(PIN, 0x02, Some(RP)),
+    )));
+    let ga = req(
+        cmd::GET_ASSERTION,
+        ga_params(
+            None,
+            vec![
+                (int(6), p.auth_param(&token, &[8; 32])),
+                (int(7), Value::Uint(2)),
+            ],
+        ),
+    );
+    let step = prep(&mut a, ALICE, &ga);
+    assert_eq!(
+        get(&body(&touch(&mut a, ALICE, step)), 5),
+        Some(&Value::Uint(2)),
+        "the batch starts: two credentials to enumerate"
+    );
+
+    // The pending fingerprint match completes the token re-issuance, invalidating the
+    // batch's token (HARD-12).
+    let resp = a.complete(
+        token_pending,
+        UvOutcome::Matched(UvEvidence::from_fprintd_match(ALICE.0)),
+        1_000,
+    );
+    assert_eq!(resp[0], status::OK, "the new token is issued");
+    assert_eq!(
+        done(prep(&mut a, ALICE, &[cmd::GET_NEXT_ASSERTION])),
+        vec![status::NOT_ALLOWED],
+        "token invalidation aborted the pending batch"
+    );
+}
+
+/// A token-verified batch must not outlive the token's lifetime: within the 30 s batch
+/// window a token issued just before the batch can expire, and the remaining assertions
+/// must not carry its UV flag (UV #2, HARD-12).
+#[test]
+fn expired_token_stops_the_assertion_batch_midway() {
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let _first = register(&mut a, vec![rk.clone()]);
+    let mut params = mc_params(vec![rk]);
+    params[2] = (
+        int(3),
+        Value::Map(vec![
+            (text("id"), Value::Bytes(vec![8; 16])),
+            (text("name"), text("bob")),
+        ]),
+    );
+    let step = prep(&mut a, ALICE, &req(cmd::MAKE_CREDENTIAL, params));
+    body(&touch(&mut a, ALICE, step));
+
+    set_pin(&mut a, ALICE, Protocol::Two);
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    // getTokenUsingUv issues a presence-carrying token at now_ms = 1_000.
+    let step = prep(&mut a, ALICE, &p.token_using_uv(0x02, RP));
+    let token = p.decrypt_token(&touch(&mut a, ALICE, step));
+    // The batch starts with a second of token lifetime left.
+    let ga = req(
+        cmd::GET_ASSERTION,
+        ga_params(
+            None,
+            vec![
+                (int(6), p.auth_param(&token, &[8; 32])),
+                (int(7), Value::Uint(2)),
+            ],
+        ),
+    );
+    let step = a.prepare(ALICE, ENROLLED, &ga, 600_500);
+    let resp = body(&done(step));
+    assert_eq!(get(&resp, 5), Some(&Value::Uint(2)));
+    // 24 s into the batch (still inside its timeout window) the token has expired.
+    assert_eq!(
+        done(a.prepare(ALICE, ENROLLED, &[cmd::GET_NEXT_ASSERTION], 625_000)),
+        vec![status::PIN_AUTH_INVALID],
+        "the expired token no longer carries UV for the batch"
+    );
+}
+
 #[test]
 fn same_user_and_rp_replaces_the_discoverable_credential() {
     let mut a = auth();

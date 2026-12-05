@@ -37,6 +37,9 @@ pub struct NextAssertion {
     pub client_data_hash: [u8; 32],
     pub remaining: Vec<Found>,
     pub started_ms: u64,
+    /// The batch's UV came from a pinUvAuthToken (not a fingerprint): the continuation
+    /// must revalidate that token before synthesizing evidence again.
+    pub uv_from_token: bool,
 }
 
 /// Enumeration cursor for credentialManagement GetNext* subcommands.
@@ -79,8 +82,12 @@ impl UserState {
         self.key_agreement = KeyAgreement::generate().ok();
     }
 
-    /// Drops the token (PIN change, reset, new token).
+    /// Drops the token (PIN change, reset, new token). A pending multi-credential
+    /// getAssertion batch is aborted with it: its remaining assertions would otherwise be
+    /// completed with UV synthesized from a token that no longer exists — or one re-issued
+    /// with permissions that never covered this batch (UV #2, HARD-12).
     pub fn invalidate_token(&mut self) {
         self.token = None;
+        self.next_assertion = None;
     }
 }
