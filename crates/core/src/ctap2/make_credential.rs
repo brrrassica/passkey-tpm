@@ -126,7 +126,10 @@ impl<T: TpmOps> Authenticator<T> {
         // The excludeList is only parsed and carried here; it is rechecked against the
         // credentials that exist at completion (see `finish_make_credential`).
         let exclude = match get(&req, 5) {
-            Some(list) => descriptor_ids(list)?.into_iter().map(<[u8]>::to_vec).collect(),
+            Some(list) => descriptor_ids(list)?
+                .into_iter()
+                .map(<[u8]>::to_vec)
+                .collect(),
             None => Vec::new(),
         };
         let request = Request {

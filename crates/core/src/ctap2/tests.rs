@@ -1551,7 +1551,11 @@ fn assertion_revalidates_the_cached_set_after_the_wait() {
     let resp = body(&touch(&mut a, ALICE, step));
     let second = cred_id_from_auth_data(get(&resp, 2).and_then(Value::as_bytes).unwrap());
 
-    let step = prep(&mut a, ALICE, &req(cmd::GET_ASSERTION, ga_params(None, vec![])));
+    let step = prep(
+        &mut a,
+        ALICE,
+        &req(cmd::GET_ASSERTION, ga_params(None, vec![])),
+    );
     // Concurrent deleteCredential of `first` while the fingerprint is awaited.
     a.tpm_mut().revoked.push(first);
     let resp = body(&touch(&mut a, ALICE, step));
@@ -1563,7 +1567,11 @@ fn assertion_revalidates_the_cached_set_after_the_wait() {
     assert_eq!(get(&resp, 5), None, "one credential left, no count");
 
     // Both gone by the time a fresh request completes.
-    let step = prep(&mut a, ALICE, &req(cmd::GET_ASSERTION, ga_params(None, vec![])));
+    let step = prep(
+        &mut a,
+        ALICE,
+        &req(cmd::GET_ASSERTION, ga_params(None, vec![])),
+    );
     a.tpm_mut().revoked.push(second);
     assert_eq!(touch(&mut a, ALICE, step), vec![status::NO_CREDENTIALS]);
 }
@@ -1587,7 +1595,11 @@ fn next_assertion_revalidates_the_remaining_credentials() {
     let resp = body(&touch(&mut a, ALICE, step));
     let second = cred_id_from_auth_data(get(&resp, 2).and_then(Value::as_bytes).unwrap());
 
-    let step = prep(&mut a, ALICE, &req(cmd::GET_ASSERTION, ga_params(None, vec![])));
+    let step = prep(
+        &mut a,
+        ALICE,
+        &req(cmd::GET_ASSERTION, ga_params(None, vec![])),
+    );
     let resp = body(&touch(&mut a, ALICE, step));
     let asserted = get_text(get(&resp, 1).unwrap(), "id").unwrap().clone();
     let other = if asserted == Value::Bytes(first.clone()) {
