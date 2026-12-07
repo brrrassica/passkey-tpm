@@ -26,6 +26,13 @@ pub struct Request {
     hmac: Option<HmacRequest>,
 }
 
+impl Request {
+    /// Relying-party hash this request's authorization was checked against.
+    pub(super) fn rp_id_hash(&self) -> &RpIdHash {
+        &self.rp_id_hash
+    }
+}
+
 impl<T: TpmOps> Authenticator<T> {
     pub(super) fn prepare_get_assertion(
         &mut self,

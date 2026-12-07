@@ -846,6 +846,94 @@ fn without_fingerprint_refused_presence_signs_nothing() {
     }
 }
 
+// ------------------------------------ presence-only token revalidation (#2)
+
+fn start_presence_mc(a: &mut A) -> (Platform, Box<super::Pending>) {
+    let (p, token) = pin_token(a);
+    let pending = need_presence(a.prepare(ALICE, NO_READER, &mc_with(&p, &token), 1_000));
+    (p, pending)
+}
+
+fn finish_presence_mc(a: &mut A, pending: Box<super::Pending>, code: u8) {
+    assert_eq!(a.complete(pending, UvOutcome::Present, 1_000), vec![code]);
+    assert_eq!(a.tpm_mut().created, 0, "nothing created");
+}
+
+#[test]
+fn presence_only_mc_rechecks_token_still_valid() {
+    // PIN change invalidates the token while presence-only pending.
+    let mut a = auth();
+    let (p, pending) = start_presence_mc(&mut a);
+    let changed = done(a.prepare(ALICE, NO_READER, &p.change_pin(PIN, b"99999999"), 1_000));
+    assert_eq!(changed[0], status::OK);
+    finish_presence_mc(&mut a, pending, status::PIN_AUTH_INVALID);
+}
+
+#[test]
+fn presence_only_mc_rechecks_after_reset() {
+    let mut a = auth();
+    let (_, pending) = start_presence_mc(&mut a);
+    let reset = need_presence(a.prepare(ALICE, NO_READER, &req(Command::Reset, vec![]), 1_000));
+    assert_eq!(
+        a.complete(reset, UvOutcome::Present, 1_000),
+        vec![status::OK]
+    );
+    finish_presence_mc(&mut a, pending, status::PIN_AUTH_INVALID);
+}
+
+#[test]
+fn presence_only_mc_rechecks_token_replacement() {
+    let mut a = auth();
+    let (p, pending) = start_presence_mc(&mut a);
+    // A replacement token must still cover this operation; one for other
+    // permissions does not rescue the pending request.
+    let replaced = done(a.prepare(
+        ALICE,
+        NO_READER,
+        &p.token_using_pin(PIN, 0x02, Some(RP)),
+        1_000,
+    ));
+    assert_eq!(replaced[0], status::OK);
+    finish_presence_mc(&mut a, pending, status::PIN_AUTH_INVALID);
+}
+
+#[test]
+fn presence_only_mc_rechecks_permissions_and_rp() {
+    for (perms, rp) in [(0x02, Some(RP)), (0x03, Some("other.example"))] {
+        let mut a = auth();
+        let (p, pending) = start_presence_mc(&mut a);
+        let replaced = done(a.prepare(ALICE, NO_READER, &p.token_using_pin(PIN, perms, rp), 1_000));
+        assert_eq!(replaced[0], status::OK);
+        finish_presence_mc(&mut a, pending, status::PIN_AUTH_INVALID);
+    }
+}
+
+#[test]
+fn presence_only_ga_rechecks_permissions() {
+    let mut a = auth();
+    let id = register(&mut a, vec![]);
+    let (p, token) = pin_token(&mut a);
+    let pending = need_presence(a.prepare(
+        ALICE,
+        NO_READER,
+        &ga_with(&p, &token, vec![descriptor(&id)]),
+        1_000,
+    ));
+    let before = a.tpm_mut().signed.len();
+    let replaced = done(a.prepare(
+        ALICE,
+        NO_READER,
+        &p.token_using_pin(PIN, 0x01, Some(RP)),
+        1_000,
+    ));
+    assert_eq!(replaced[0], status::OK);
+    assert_eq!(
+        a.complete(pending, UvOutcome::Present, 1_000),
+        vec![status::PIN_AUTH_INVALID]
+    );
+    assert_eq!(a.tpm_mut().signed.len(), before, "nothing signed");
+}
+
 #[test]
 fn presence_never_completes_a_fingerprint_request() {
     let mut a = auth();

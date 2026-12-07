@@ -198,15 +198,36 @@ impl<T: TpmOps> Authenticator<T> {
         };
         // A presence-only makeCredential/getAssertion was created only after its
         // pinUvAuthParam verified against a userVerified token (`gesture`, AD-022).
-        let token_ev = || UvEvidence::from_token(uid.0);
+        // Revalidate on completion: the token may have been invalidated (PIN change,
+        // reset, replacement) or no longer covers this permission/RP while pending.
         let result = match pending.kind {
             PendingKind::TouchThen(code) => Err(code),
-            PendingKind::MakeCredential(req) => {
-                self.finish_make_credential(uid, req, ev.unwrap_or_else(token_ev))
-            }
-            PendingKind::GetAssertion(req) => {
-                self.finish_get_assertion(uid, req, ev.unwrap_or_else(token_ev), now_ms)
-            }
+            PendingKind::MakeCredential(req) => match ev {
+                Some(ev) => self.finish_make_credential(uid, req, ev),
+                None if !self.presence_only_token_ok(
+                    uid,
+                    crate::token::PERM_MC,
+                    req.rp_id_hash(),
+                    now_ms,
+                ) =>
+                {
+                    Err(status::PIN_AUTH_INVALID)
+                }
+                None => self.finish_make_credential(uid, req, UvEvidence::from_token(uid.0)),
+            },
+            PendingKind::GetAssertion(req) => match ev {
+                Some(ev) => self.finish_get_assertion(uid, req, ev, now_ms),
+                None if !self.presence_only_token_ok(
+                    uid,
+                    crate::token::PERM_GA,
+                    req.rp_id_hash(),
+                    now_ms,
+                ) =>
+                {
+                    Err(status::PIN_AUTH_INVALID)
+                }
+                None => self.finish_get_assertion(uid, req, UvEvidence::from_token(uid.0), now_ms),
+            },
             // Built-in UV only: never completed by presence.
             PendingKind::TokenUsingUv(_) if ev.is_none() => Err(status::OPERATION_DENIED),
             PendingKind::TokenUsingUv(req) => self.finish_token_using_uv(uid, req, now_ms),
@@ -274,6 +295,18 @@ impl<T: TpmOps> Authenticator<T> {
             return Err(status::UV_BLOCKED);
         }
         self.check_pin_not_blocked(uid)
+    }
+
+    /// Revalidates a presence-only completion: a current user-verified token must still
+    /// permit `perm` for relying party `rp`. Presence completes UV only if the verified
+    /// token that created the pending operation is still in force (it may have been
+    /// invalidated or replaced, or no longer covers this permission/RP context).
+    fn presence_only_token_ok(&self, uid: Uid, perm: u8, rp: &RpIdHash, now_ms: u64) -> bool {
+        let Some(issued) = self.users.get(&uid.0).and_then(|u| u.token.as_ref()) else {
+            return false;
+        };
+        let grant = &issued.token.grant;
+        grant.allows(perm, &rp.0, now_ms) && grant.user_verified()
     }
 
     /// Checks only that `param` is a valid MAC over `message` under the current token, with

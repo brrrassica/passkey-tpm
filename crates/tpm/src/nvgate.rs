@@ -72,8 +72,8 @@ fn set_auth(ctx: &mut Context, nv: NvIndexHandle, auth: &[u8; 32]) -> Result<()>
     Ok(ctx.tr_set_auth(ObjectHandle::from(nv), Auth::try_from(auth.to_vec())?)?)
 }
 
-fn clear_auth(ctx: &mut Context, nv: NvIndexHandle) {
-    let _ = ctx.tr_set_auth(ObjectHandle::from(nv), Auth::default());
+fn clear_auth(ctx: &mut Context, nv: NvIndexHandle) -> Result<()> {
+    Ok(ctx.tr_set_auth(ObjectHandle::from(nv), Auth::default())?)
 }
 
 /// Defines a gate at `index` with `auth` and returns its Name.
@@ -112,6 +112,14 @@ pub fn name(ctx: &mut Context, index: u32, lockout: Lockout) -> Result<Vec<u8>> 
     Ok(name.value().to_vec())
 }
 
+/// Combine the operation result with an auth-clear failure. An operation failure
+/// takes precedence, since it is usually the more useful diagnosis; a clear
+/// failure after an otherwise-successful operation must not be dropped, because
+/// it leaves secret state on the ESAPI handle.
+fn merge_clear<T>(result: Result<T>, clear: Result<()>) -> Result<()> {
+    result.and(clear).map(|_| ())
+}
+
 /// `TPM2_PolicySecret(gate, policyRef)` inside `policy`, authorised with `auth`.
 ///
 /// # Errors
@@ -137,8 +145,8 @@ pub fn satisfy(
             None,
         )?)
     });
-    clear_auth(ctx, nv);
-    result.map(|_| ())
+    let clear = clear_auth(ctx, nv);
+    merge_clear(result, clear)
 }
 
 /// Checks `auth` against the gate with `PolicySecret` in a trial session. A wrong value is a
@@ -233,4 +241,37 @@ pub fn undefine(ctx: &mut Context, index: u32) -> Result<()> {
         |ctx| ctx.nv_undefine_space(Provision::Owner, nv),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_auth_failure_is_propagated() {
+        let clear = Err(Error::Corrupt("auth clear"));
+        let r: Result<()> = merge_clear(Ok(()), clear);
+        match r {
+            Err(Error::Corrupt("auth clear")) => {}
+            other => panic!("expected clear error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn operation_error_takes_precedence_over_clear_error() {
+        let result: Result<()> = Err(Error::Corrupt("operation"));
+        let clear: Result<()> = Err(Error::Corrupt("auth clear"));
+        match merge_clear(result, clear) {
+            Err(Error::Corrupt("operation")) => {}
+            other => panic!("expected operation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn clear_auth_success_keeps_result() {
+        let r: Result<()> = merge_clear(Ok(1u8), Ok(()));
+        assert!(r.is_ok());
+        let r: Result<()> = merge_clear(Err::<(), _>(Error::Corrupt("operation")), Ok(()));
+        assert!(matches!(r, Err(Error::Corrupt("operation"))));
+    }
 }

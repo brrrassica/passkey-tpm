@@ -32,6 +32,13 @@ pub struct Request {
     cred_protect_requested: bool,
 }
 
+impl Request {
+    /// Relying-party hash this request's authorization was checked against.
+    pub(super) fn rp_id_hash(&self) -> &RpIdHash {
+        &self.rp_id_hash
+    }
+}
+
 impl<T: TpmOps> Authenticator<T> {
     pub(super) fn prepare_make_credential(
         &mut self,
