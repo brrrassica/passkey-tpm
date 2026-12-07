@@ -165,6 +165,30 @@ impl<T: TpmOps> Authenticator<T> {
         Ok((found, true))
     }
 
+    /// Drops cached credentials that no longer resolve: a concurrent request (e.g. a
+    /// credentialManagement deleteCredential completed at once under a PIN token) can
+    /// delete or revoke credentials while this one waited for UV/presence, and the stale
+    /// snapshot must not be asserted afterwards.
+    fn still_present(
+        &mut self,
+        uid: Uid,
+        rp_id_hash: &RpIdHash,
+        found: Vec<Found>,
+    ) -> Parsed<Vec<Found>> {
+        let mut kept = Vec::new();
+        for f in found {
+            if self
+                .tpm
+                .open_credential_id(uid, rp_id_hash, &f.id)
+                .map_err(map_tpm_error)?
+                .is_some()
+            {
+                kept.push(f);
+            }
+        }
+        Ok(kept)
+    }
+
     pub(super) fn finish_get_assertion(
         &mut self,
         uid: Uid,
@@ -172,6 +196,12 @@ impl<T: TpmOps> Authenticator<T> {
         ev: UvEvidence,
         now_ms: u64,
     ) -> Parsed<Vec<u8>> {
+        if r.found.is_empty() {
+            return Err(status::NO_CREDENTIALS);
+        }
+        // The set was located before UV/presence: revalidate it against the credentials
+        // that still exist before signing anything.
+        r.found = self.still_present(uid, &r.rp_id_hash, r.found)?;
         if r.found.is_empty() {
             return Err(status::NO_CREDENTIALS);
         }
@@ -208,6 +238,12 @@ impl<T: TpmOps> Authenticator<T> {
             || next.remaining.is_empty()
         {
             return Err(status::NOT_ALLOWED);
+        }
+        // The rest of the batch is a snapshot too: revalidate it as `finish_get_assertion`
+        // does, since credentials deleted in the meantime must not be asserted.
+        next.remaining = self.still_present(uid, &next.rp_id_hash, next.remaining)?;
+        if next.remaining.is_empty() {
+            return Err(status::NO_CREDENTIALS);
         }
         let found = next.remaining.remove(0);
         // The user was verified for this getAssertion; the same verification covers the
