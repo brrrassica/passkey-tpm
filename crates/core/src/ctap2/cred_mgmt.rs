@@ -163,10 +163,15 @@ impl<T: TpmOps> Authenticator<T> {
                 if let Err(e) = self.tpm.store_resident_entries(uid, &entries) {
                     // The revocation is already durable but the resident list still names
                     // the credential: reported failure must leave a consistent, retryable
-                    // state, so undo the revocation write before propagating. Worst case
-                    // the tag survives and the credential stays listed but dead; the
-                    // inverse (revoked, listed, no undo) could never be re-deleted.
-                    let _ = self.tpm.unrevoke_credential(uid, id);
+                    // state, so undo the revocation write before propagating — a failed
+                    // delete must not destroy the credential. If the undo fails too, the
+                    // credential stays revoked but listed: the status byte cannot carry
+                    // that half-applied state, so the undo failure is logged and the
+                    // store error is still reported. A retry converges either way (the
+                    // entry is listed and the revoke write is idempotent).
+                    if let Err(undo) = self.tpm.unrevoke_credential(uid, id) {
+                        eprintln!("unrevoke after failed resident-list write: {undo:?}");
+                    }
                     return Err(map_tpm_error(e));
                 }
                 Ok(ok_empty())

@@ -30,6 +30,8 @@ struct MockTpm {
     verify_error: Option<TpmError>,
     /// Makes `store_resident_entries` fail once (persistence full, TPM gone).
     fail_store_resident_entries: Option<TpmError>,
+    /// Makes `unrevoke_credential` fail once (persistence full during the undo).
+    fail_unrevoke_credential: Option<TpmError>,
     /// Makes the post-success counter restore (`set_pin_retries(…, 8)`, the only write
     /// of `MAX_PIN_RETRIES`) fail, like a persistence error at that moment.
     fail_set_pin_retries: Option<TpmError>,
@@ -193,6 +195,9 @@ impl TpmOps for MockTpm {
         Ok(())
     }
     fn unrevoke_credential(&mut self, _: Uid, id: &[u8]) -> Result<(), TpmError> {
+        if let Some(e) = self.fail_unrevoke_credential.take() {
+            return Err(e);
+        }
         if self.fail_store_resident_entries.is_none() {
             self.revoked.retain(|v| v != id);
         }
@@ -1264,6 +1269,46 @@ fn failed_persist_keeps_credential_live_after_revoke() {
     assert!(
         a.tpm_mut().revoked.is_empty(),
         "revocation undone after the failed store"
+    );
+    assert_eq!(
+        a.tpm_mut().resident[&ALICE.0].len(),
+        1,
+        "entry still listed"
+    );
+    // The state is retryable: the same delete succeeds once writes work again.
+    let delete = Value::Map(vec![(int(2), descriptor(&id))]);
+    assert_eq!(
+        done(prep(&mut a, ALICE, &cm(&p, &token, 6, Some(delete)))),
+        vec![status::OK]
+    );
+    assert!(a.tpm_mut().resident[&ALICE.0].is_empty());
+}
+
+#[test]
+fn failed_undo_of_failed_persist_is_reported() {
+    // If the undo itself fails, the credential stays revoked but listed. The delete
+    // still reports the store failure (the status byte cannot carry the half-applied
+    // state; the undo failure is logged), and a retry converges because the revoke
+    // write is idempotent.
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let id = register(&mut a, vec![rk]);
+    set_pin(&mut a, ALICE, Protocol::Two);
+    let p = Platform::new(&mut a, ALICE, Protocol::Two);
+    let token = cm_token(&mut a, &p);
+
+    a.tpm_mut().fail_store_resident_entries = Some(TpmError::Unavailable);
+    a.tpm_mut().fail_unrevoke_credential = Some(TpmError::Unavailable);
+    let delete = Value::Map(vec![(int(2), descriptor(&id))]);
+    assert_eq!(
+        done(prep(&mut a, ALICE, &cm(&p, &token, 6, Some(delete)))),
+        vec![status::OTHER],
+        "store failure is still the reported error"
+    );
+    assert_eq!(
+        a.tpm_mut().revoked.len(),
+        1,
+        "failed undo leaves the credential revoked"
     );
     assert_eq!(
         a.tpm_mut().resident[&ALICE.0].len(),

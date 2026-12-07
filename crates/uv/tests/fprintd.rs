@@ -146,6 +146,21 @@ async fn match_result() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn release_failure_is_retried_once() {
+    // A stranded claim blocks every later verification, so cleanup retries Release
+    // once; the retry must actually release the device.
+    let f = fixture(MockFprintd {
+        fail_releases: 1,
+        ..MockFprintd::default()
+    })
+    .await;
+    assert_eq!(verify(&f, Duration::from_secs(5)).await, UvResult::Match);
+    let calls = f.mock.calls();
+    assert_eq!(calls.releases, 2, "failed Release is retried once");
+    assert!(!f.mock.is_claimed(), "retry releases the device");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_match_result() {
     let f = fixture(MockFprintd::with_results(&["verify-no-match"], ms(20))).await;
     assert_eq!(verify(&f, Duration::from_secs(5)).await, UvResult::NoMatch);
