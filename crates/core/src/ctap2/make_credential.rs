@@ -27,7 +27,7 @@ pub struct Request {
     user_name: String,
     user_display_name: String,
     resident: bool,
-    excluded: bool,
+    exclude: Vec<Vec<u8>>,
     hmac_secret: bool,
     cred_protect_requested: bool,
 }
@@ -123,20 +123,12 @@ impl<T: TpmOps> Authenticator<T> {
             None => Verification::Gesture,
         };
 
-        let mut excluded = false;
-        if let Some(list) = get(&req, 5) {
-            for id in descriptor_ids(list)? {
-                if self
-                    .tpm
-                    .open_credential_id(uid, &rp_id_hash, id)
-                    .map_err(map_tpm_error)?
-                    .is_some()
-                {
-                    excluded = true;
-                    break;
-                }
-            }
-        }
+        // The excludeList is only parsed and carried here; it is rechecked against the
+        // credentials that exist at completion (see `finish_make_credential`).
+        let exclude = match get(&req, 5) {
+            Some(list) => descriptor_ids(list)?.into_iter().map(<[u8]>::to_vec).collect(),
+            None => Vec::new(),
+        };
         let request = Request {
             rp_id: rp_id.to_owned(),
             rp_name: truncate(rp_name, 64),
@@ -146,7 +138,7 @@ impl<T: TpmOps> Authenticator<T> {
             user_name: truncate(user_name, 64),
             user_display_name: truncate(user_display_name, 64),
             resident,
-            excluded,
+            exclude,
             hmac_secret,
             cred_protect_requested,
         };
@@ -224,8 +216,19 @@ impl<T: TpmOps> Authenticator<T> {
         r: Request,
         ev: UvEvidence,
     ) -> Parsed<Vec<u8>> {
-        if r.excluded {
-            return Err(status::CREDENTIAL_EXCLUDED);
+        // The request was prepared before UV/presence, and another one (e.g. completed at
+        // once by a PIN token) can create a matching credential in the meantime: recheck
+        // the excludeList against the credentials that exist now, or the stale snapshot
+        // would create a duplicate.
+        for id in &r.exclude {
+            if self
+                .tpm
+                .open_credential_id(uid, &r.rp_id_hash, id)
+                .map_err(map_tpm_error)?
+                .is_some()
+            {
+                return Err(status::CREDENTIAL_EXCLUDED);
+            }
         }
         let mut entries = if r.resident {
             self.tpm.resident_entries(uid).map_err(map_tpm_error)?

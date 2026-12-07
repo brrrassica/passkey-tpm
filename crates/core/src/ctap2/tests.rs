@@ -83,6 +83,7 @@ impl TpmOps for MockTpm {
             && id[..4] == uid.0.to_be_bytes()
             && id[4..36] == rp.0
             && !self.resets.contains(&uid.0)
+            && !self.revoked.iter().any(|v| v == id)
         {
             let key = KeyBlobs {
                 public: vec![1],
@@ -721,6 +722,50 @@ fn exclude_list_is_honoured() {
             mc_params(vec![(int(5), Value::Array(vec![descriptor(&id)]))]),
         ),
     );
+    assert_eq!(
+        touch(&mut a, ALICE, step),
+        vec![status::CREDENTIAL_EXCLUDED]
+    );
+}
+
+/// A credential in the excludeList is revoked while the request waits for its
+/// fingerprint: the completion must recheck the list against what now exists, not fail
+/// on the prepare-time snapshot.
+#[test]
+fn exclude_list_is_rechecked_after_the_wait() {
+    let mut a = auth();
+    let id = register(&mut a, vec![]);
+    let step = prep(
+        &mut a,
+        ALICE,
+        &req(
+            cmd::MAKE_CREDENTIAL,
+            mc_params(vec![(int(5), Value::Array(vec![descriptor(&id)]))]),
+        ),
+    );
+    a.tpm_mut().revoked.push(id);
+    let resp = body(&touch(&mut a, ALICE, step));
+    let auth = get(&resp, 2).and_then(Value::as_bytes).unwrap();
+    assert_eq!(auth[32] & 0x01, 0x01, "credential created");
+}
+
+/// The excluded credential does not exist when the request is prepared and comes back
+/// while it waits (e.g. a concurrent request completed at once under a PIN token): the
+/// completion must see it and refuse the duplicate.
+#[test]
+fn exclude_list_is_rechecked_against_credentials_created_during_the_wait() {
+    let mut a = auth();
+    let id = register(&mut a, vec![]);
+    a.tpm_mut().revoked.push(id.clone());
+    let step = prep(
+        &mut a,
+        ALICE,
+        &req(
+            cmd::MAKE_CREDENTIAL,
+            mc_params(vec![(int(5), Value::Array(vec![descriptor(&id)]))]),
+        ),
+    );
+    a.tpm_mut().revoked.clear();
     assert_eq!(
         touch(&mut a, ALICE, step),
         vec![status::CREDENTIAL_EXCLUDED]
@@ -1483,6 +1528,78 @@ fn discoverable_credentials_multiple_accounts_and_next_assertion() {
         touch(&mut a, BOB, step),
         vec![status::NO_CREDENTIALS],
         "another user sees nothing"
+    );
+}
+
+/// A discoverable credential is deleted while the getAssertion waits for its
+/// fingerprint: the cached set must be revalidated, so the deletion is honoured and a
+/// fully deleted batch yields NO_CREDENTIALS.
+#[test]
+fn assertion_revalidates_the_cached_set_after_the_wait() {
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let first = register(&mut a, vec![rk.clone()]);
+    let mut params = mc_params(vec![rk]);
+    params[2] = (
+        int(3),
+        Value::Map(vec![
+            (text("id"), Value::Bytes(vec![8; 16])),
+            (text("name"), text("bob")),
+        ]),
+    );
+    let step = prep(&mut a, ALICE, &req(cmd::MAKE_CREDENTIAL, params));
+    let resp = body(&touch(&mut a, ALICE, step));
+    let second = cred_id_from_auth_data(get(&resp, 2).and_then(Value::as_bytes).unwrap());
+
+    let step = prep(&mut a, ALICE, &req(cmd::GET_ASSERTION, ga_params(None, vec![])));
+    // Concurrent deleteCredential of `first` while the fingerprint is awaited.
+    a.tpm_mut().revoked.push(first);
+    let resp = body(&touch(&mut a, ALICE, step));
+    assert_eq!(
+        get_text(get(&resp, 1).unwrap(), "id").unwrap(),
+        &Value::Bytes(second.clone()),
+        "assertion over the surviving credential"
+    );
+    assert_eq!(get(&resp, 5), None, "one credential left, no count");
+
+    // Both gone by the time a fresh request completes.
+    let step = prep(&mut a, ALICE, &req(cmd::GET_ASSERTION, ga_params(None, vec![])));
+    a.tpm_mut().revoked.push(second);
+    assert_eq!(touch(&mut a, ALICE, step), vec![status::NO_CREDENTIALS]);
+}
+
+/// The rest of a multi-credential batch is deleted after the first assertion: the
+/// continuation must not sign over the stale cached entries.
+#[test]
+fn next_assertion_revalidates_the_remaining_credentials() {
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let first = register(&mut a, vec![rk.clone()]);
+    let mut params = mc_params(vec![rk]);
+    params[2] = (
+        int(3),
+        Value::Map(vec![
+            (text("id"), Value::Bytes(vec![8; 16])),
+            (text("name"), text("bob")),
+        ]),
+    );
+    let step = prep(&mut a, ALICE, &req(cmd::MAKE_CREDENTIAL, params));
+    let resp = body(&touch(&mut a, ALICE, step));
+    let second = cred_id_from_auth_data(get(&resp, 2).and_then(Value::as_bytes).unwrap());
+
+    let step = prep(&mut a, ALICE, &req(cmd::GET_ASSERTION, ga_params(None, vec![])));
+    let resp = body(&touch(&mut a, ALICE, step));
+    let asserted = get_text(get(&resp, 1).unwrap(), "id").unwrap().clone();
+    let other = if asserted == Value::Bytes(first.clone()) {
+        second
+    } else {
+        first
+    };
+    a.tpm_mut().revoked.push(other);
+    assert_eq!(
+        done(prep(&mut a, ALICE, &[cmd::GET_NEXT_ASSERTION])),
+        vec![status::NO_CREDENTIALS],
+        "the remaining credential was deleted"
     );
 }
 
