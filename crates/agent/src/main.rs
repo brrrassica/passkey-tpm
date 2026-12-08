@@ -190,9 +190,9 @@ fn watch_presence(bus: Connection, notes: std_mpsc::Sender<Note>) {
         let rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
             .path(OBJECT_PATH)
-            .and_then(|b| b.interface(BUS_NAME))
-            .and_then(|b| b.member("PresenceRequested"))
-            .map(|b| b.build());
+            .interface(BUS_NAME)
+            .member("PresenceRequested")
+            .build();
         let stream = match rule {
             Ok(rule) => MessageStream::for_match_rule(rule, &bus, None).await,
             Err(e) => Err(e),

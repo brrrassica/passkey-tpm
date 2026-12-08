@@ -18,7 +18,7 @@ passkey-tpm-tpm = { path = "../tpm" }
 passkey-tpm-wire = { path = "../wire" }
 tss-esapi = "7.7"
 passkey-tpm-uv = { path = "../uv" }
-zbus = { version = "5.19", default-features = false, features = ["tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 tokio = { version = "1.53", features = ["rt"] }
 
 [dev-dependencies]

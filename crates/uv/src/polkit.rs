@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
-use zbus::zvariant::Value;
 use zbus::Connection;
+use zbus::Variant;
 
 /// The polkit action gating fingerprint user verification.
 pub const ACTION: &str = "io.github.dangerousplay.PasskeyTpm1.verify";
@@ -81,9 +81,9 @@ fn pam_uses_fprintd() -> bool {
     std::fs::read_to_string(PAM_STACK).is_ok_and(|raw| pam_config_uses_fprintd(&raw))
 }
 
-fn subject(sender: &str) -> (&'static str, HashMap<String, Value<'static>>) {
-    let mut details: HashMap<String, Value<'static>> = HashMap::new();
-    details.insert("name".to_owned(), Value::new(sender.to_owned()));
+fn subject(sender: &str) -> (&'static str, HashMap<String, Variant<'static>>) {
+    let mut details: HashMap<String, Variant<'static>> = HashMap::new();
+    details.insert("name".to_owned(), Variant::new(sender.to_owned()));
     ("system-bus-name", details)
 }
 
@@ -173,6 +173,6 @@ mod tests {
     fn subject_is_the_callers_system_bus_name() {
         let (kind, details) = subject(":1.42");
         assert_eq!(kind, "system-bus-name");
-        assert_eq!(details.get("name"), Some(&Value::new(":1.42".to_owned())));
+        assert_eq!(details.get("name"), Some(&Variant::new(":1.42".to_owned())));
     }
 }

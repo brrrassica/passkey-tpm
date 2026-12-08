@@ -369,7 +369,7 @@ async fn main() -> ExitCode {
 
     if let Some(session) = &session {
         match session
-            .request_name_with_flags(SINGLE_INSTANCE_NAME, RequestNameFlags::DoNotQueue.into())
+            .request_name_with_flags(SINGLE_INSTANCE_NAME, RequestNameFlags::DO_NOT_QUEUE)
             .await
         {
             Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}

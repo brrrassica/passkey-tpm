@@ -10,11 +10,12 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-ksni = { version = "0.3", default-features = false, features = ["tokio"] }
-zbus = { version = "5.19", default-features = false, features = ["tokio"] }
+# No ksni release uses zbus 6; this fork pins upstream PR #48 and omits unused reference submodules.
+ksni = { version = "0.3", git = "https://github.com/brrrassica/ksni-zbus6.git", rev = "61d04d4a91fe42c6c13b545576793b4f2224d071", default-features = false, features = ["tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio"] }
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "time", "sync", "signal", "process"] }
 tokio-util = "0.7"
-notify-rust = { version = "4.18", default-features = false, features = ["z"] }
+notify-rust = { version = "4.19", default-features = false, features = ["z"] }
 passkey-tpm-uv = { path = "../uv" }
 passkey-tpm-core = { path = "../core" }
 passkey-tpm-wire = { path = "../wire" }

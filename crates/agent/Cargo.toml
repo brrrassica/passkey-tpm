@@ -10,9 +10,9 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-zbus = { version = "5.19", default-features = false, features = ["tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
-notify-rust = { version = "4.18", default-features = false, features = ["z"] }
+notify-rust = { version = "4.19", default-features = false, features = ["z"] }
 passkey-tpm-core = { path = "../core" }
 passkey-tpm-transport-uhid = { path = "../transport-uhid" }
 passkey-tpm-wire = { path = "../wire" }
