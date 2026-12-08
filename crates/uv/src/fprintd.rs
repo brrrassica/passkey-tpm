@@ -36,6 +36,9 @@ pub const ERR_NO_ENROLLED_PRINTS: &str = "net.reactivated.Fprint.Error.NoEnrolle
 
 /// Upper bound for each cleanup call (`VerifyStop`, `Release`) so cleanup can't hang.
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Attempts for `Release` in cleanup: a stranded claim blocks every later verification
+/// and enrollment, so the first failure (D-Bus error or timeout) is retried once.
+const RELEASE_ATTEMPTS: u32 = 2;
 
 /// Outcome of a fingerprint verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +98,7 @@ fn signal_is_trusted(msg: &Message, owner: &str, device_path: &str, member: &str
 /// Tracks which device actions may need undoing.
 ///
 /// The flags are set *before* the corresponding call is sent, so a call interrupted by cancel
-/// or timeout is still undone (errors from the undo are ignored).
+/// or timeout is still undone (errors from the undo are logged, not propagated).
 #[derive(Debug, Default)]
 struct Session {
     owner: Option<String>,
@@ -106,21 +109,36 @@ struct Session {
 }
 
 impl Session {
+    /// Best-effort undo of the device actions. The verification result is already decided
+    /// when cleanup runs, so a failed undo can't change it — but a silent failure would
+    /// leave the device claimed or a scan running, blocking every later attempt, so each
+    /// failure is reported on stderr.
     async fn cleanup(&self, conn: &Connection) {
         let (Some(owner), Some(device)) = (&self.owner, &self.device) else {
             return;
         };
         if let Some(stop) = self.stop {
-            let _ =
-                tokio::time::timeout(CLEANUP_TIMEOUT, call_device(conn, owner, device, stop, &()))
-                    .await;
+            match tokio::time::timeout(CLEANUP_TIMEOUT, call_device(conn, owner, device, stop, &()))
+                .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => eprintln!("fprintd {stop} on {device} failed: {e}"),
+                Err(_) => eprintln!("fprintd {stop} on {device} timed out"),
+            }
         }
         if self.claim_sent {
-            let _ = tokio::time::timeout(
-                CLEANUP_TIMEOUT,
-                call_device(conn, owner, device, "Release", &()),
-            )
-            .await;
+            for _ in 0..RELEASE_ATTEMPTS {
+                match tokio::time::timeout(
+                    CLEANUP_TIMEOUT,
+                    call_device(conn, owner, device, "Release", &()),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => break,
+                    Ok(Err(e)) => eprintln!("fprintd Release on {device} failed: {e}"),
+                    Err(_) => eprintln!("fprintd Release on {device} timed out"),
+                }
+            }
         }
     }
 }

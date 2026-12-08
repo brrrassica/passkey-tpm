@@ -39,6 +39,9 @@ pub struct MockFprintd {
     pub enroll_results: Vec<String>,
     /// If `true`, `EnrollStart` fails with `PermissionDenied` (polkit refused).
     pub deny_enroll: bool,
+    /// Number of initial `Release` calls that fail before one succeeds (to exercise the
+    /// cleanup retry).
+    pub fail_releases: u32,
 }
 
 /// Value of the fake device's `num-enroll-stages` property.
@@ -57,6 +60,7 @@ impl Default for MockFprintd {
                 "enroll-completed".to_owned(),
             ],
             deny_enroll: false,
+            fail_releases: 0,
         }
     }
 }
@@ -224,6 +228,9 @@ impl Device {
     fn release(&self) -> Result<(), FprintError> {
         let mut st = lock(&self.state);
         st.calls.releases = st.calls.releases.saturating_add(1);
+        if st.calls.releases <= self.script.fail_releases {
+            return Err(FprintError::ClaimDevice("release refused".to_owned()));
+        }
         if !st.claimed {
             return Err(FprintError::ClaimDevice("device not claimed".to_owned()));
         }
