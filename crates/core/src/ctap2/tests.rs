@@ -898,6 +898,53 @@ fn presence_only_mc_rechecks_token_replacement() {
 }
 
 #[test]
+fn presence_only_mc_accepts_valid_replacement() {
+    let mut a = auth();
+    let (p, pending) = start_presence_mc(&mut a);
+    let replaced = done(a.prepare(
+        ALICE,
+        NO_READER,
+        &p.token_using_pin(PIN, 0x01, Some(RP)),
+        1_000,
+    ));
+    assert_eq!(replaced[0], status::OK);
+    let output = a.complete(pending, UvOutcome::Present, 1_000);
+    assert_eq!(output[0], status::OK);
+    assert_eq!(a.tpm_mut().created, 1);
+}
+
+#[test]
+fn presence_only_mc_rechecks_expiry() {
+    let mut a = auth();
+    let (_, pending) = start_presence_mc(&mut a);
+    let output = a.complete(
+        pending,
+        UvOutcome::Present,
+        1_000 + crate::token::TOKEN_LIFETIME_MS + 1,
+    );
+    assert_eq!(output, vec![status::PIN_AUTH_INVALID]);
+    assert_eq!(a.tpm_mut().created, 0, "nothing created");
+}
+
+#[test]
+fn presence_only_mc_rechecks_user_verified() {
+    let mut a = auth();
+    let (_, pending) = start_presence_mc(&mut a);
+    let rp_id_hash = sha256(&[RP.as_bytes()]);
+    let grant = &mut a.user(ALICE).token.as_mut().expect("token").token.grant;
+    *grant = crate::token::TokenGrant::new(
+        0x03,
+        Some(rp_id_hash),
+        false, // userVerified
+        true,  // userPresent
+        1_000,
+    );
+    let output = a.complete(pending, UvOutcome::Present, 1_000);
+    assert_eq!(output, vec![status::PIN_AUTH_INVALID]);
+    assert_eq!(a.tpm_mut().created, 0, "nothing created");
+}
+
+#[test]
 fn presence_only_mc_rechecks_permissions_and_rp() {
     for (perms, rp) in [(0x02, Some(RP)), (0x03, Some("other.example"))] {
         let mut a = auth();

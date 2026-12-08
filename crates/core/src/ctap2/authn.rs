@@ -298,9 +298,8 @@ impl<T: TpmOps> Authenticator<T> {
     }
 
     /// Revalidates a presence-only completion: a current user-verified token must still
-    /// permit `perm` for relying party `rp`. Presence completes UV only if the verified
-    /// token that created the pending operation is still in force (it may have been
-    /// invalidated or replaced, or no longer covers this permission/RP context).
+    /// permit `perm` for relying party `rp`. Any currently issued replacement token works
+    /// if it satisfies those requirements; token identity/provenance is not checked.
     fn presence_only_token_ok(&self, uid: Uid, perm: u8, rp: &RpIdHash, now_ms: u64) -> bool {
         let Some(issued) = self.users.get(&uid.0).and_then(|u| u.token.as_ref()) else {
             return false;
