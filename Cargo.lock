@@ -810,7 +810,7 @@ checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
 
 [[package]]
 name = "passkey-tpm-agent"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-cli"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 dependencies = [
  "passkey-tpm-core",
  "passkey-tpm-testkit",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-core"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 dependencies = [
  "aes",
  "cbc",
@@ -857,11 +857,11 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-provider-dbus"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 
 [[package]]
 name = "passkey-tpm-testkit"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 dependencies = [
  "tss-esapi",
  "zbus",
@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-tpm"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 dependencies = [
  "argon2",
  "getrandom 0.4.3",
@@ -884,11 +884,11 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-transport-uhid"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 
 [[package]]
 name = "passkey-tpm-tray"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 dependencies = [
  "ksni",
  "notify-rust",
@@ -908,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-uv"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 dependencies = [
  "futures-util",
  "serde",
@@ -919,7 +919,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-uvd"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 dependencies = [
  "futures-util",
  "nix",
@@ -938,7 +938,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-tpm-wire"
-version = "0.1.0-brrr3"
+version = "0.1.0-brrr4"
 dependencies = [
  "proptest",
  "zeroize",

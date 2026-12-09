@@ -1,3 +1,14 @@
+passkey-tpm (0.1.0~brrr4-1) unstable; urgency=medium
+
+  * Upstream picks: 33-byte handle IDs for discoverable credentials so
+    Bitwarden's VARCHAR(256) column holds them, presence prompts that are
+    clickable and close when stale, a Verus-verified credential-location
+    proof, a fail-closed stored retry counter, canonical CBOR map-key
+    comparison (fuzz crash fix), silent tray probe in the VM build, and
+    the corrected USB ID 1209:F1D0 documentation.
+
+ -- Sam Ralial <sam@alatcerdas.tech>  Wed, 09 Dec 2026 00:00:00 +0000
+
 passkey-tpm (0.1.0~brrr3-1) unstable; urgency=medium
 
   * Version bump: the brrr2 tag was already used by the qa/upstream-picks
