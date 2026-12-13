@@ -126,7 +126,7 @@ signs:
 
 release:
   github:
-    owner: dangerousplay
+    owner: brrrassica
     name: passkey-tpm
   draft: true
   prerelease: auto
