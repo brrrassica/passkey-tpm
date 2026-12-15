@@ -20,7 +20,7 @@ jobs:
   # Every job runs exactly one `cargo xtask <step>`; `cargo xtask ci` runs the same steps locally.
   gate:
     name: ${{ matrix.step }}
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, opencode-sam, passkey-tpm]
     strategy:
       fail-fast: false
       matrix:
