@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   fuzz:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, opencode-sam, passkey-tpm]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +39,7 @@ jobs:
   vm-e2e:
     # End-to-end scenarios in an Ubuntu 24.04 mkosi VM with swtpm and the libfprint
     # virtual fingerprint device (AD-014).
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, opencode-sam, passkey-tpm]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
