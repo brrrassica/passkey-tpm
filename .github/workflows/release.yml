@@ -24,7 +24,7 @@ env:
 
 jobs:
   release:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, opencode-sam, passkey-tpm]
     permissions:
       contents: write # create the GitHub release
       id-token: write # Sigstore keyless signing (Fulcio certificate from the OIDC token)
