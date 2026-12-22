@@ -307,8 +307,12 @@ pub fn upsert(entries: &mut Vec<ResidentEntry>, e: ResidentEntry) -> Result<(), 
     {
         return Err(UpsertError::DuplicateCredential);
     }
-    match replaced {
-        Some(slot) => entries[slot] = e,
+    match entries
+        .iter_mut()
+        .enumerate()
+        .find(|(i, _)| Some(*i) == replaced)
+    {
+        Some((_, slot)) => *slot = e,
         None => {
             if entries.len() >= MAX_ENTRIES {
                 return Err(UpsertError::StoreFull);
