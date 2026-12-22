@@ -36,6 +36,9 @@ const POLKIT_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const POLKIT_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
 /// `AllowUserInteraction`: show the desktop agent's dialog.
 const ALLOW_USER_INTERACTION: u32 = 1;
+/// Upper bound for the best-effort `CancelCheckAuthorization` call so cleanup can't hang
+/// when the polkit daemon is wedged (the same pattern as the fprintd cleanup).
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 
 static NEXT_CANCELLATION_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -142,11 +145,14 @@ pub async fn authorize(
 }
 
 /// Best-effort cancellation: the dialog may already be gone, and the broker must not
-/// block on the cleanup call.
+/// block on the cleanup call, so it is bounded by [`CLEANUP_TIMEOUT`]. A timed-out or
+/// failed cleanup at worst leaves a stale prompt behind.
 async fn cancel_pending(proxy: &zbus::Proxy<'_>, cancellation_id: &str) {
-    let _: Result<(), _> = proxy
-        .call("CancelCheckAuthorization", &(cancellation_id,))
-        .await;
+    let _ = tokio::time::timeout(
+        CLEANUP_TIMEOUT,
+        proxy.call::<&str, (&str,), ()>("CancelCheckAuthorization", &(cancellation_id,)),
+    )
+    .await;
 }
 
 #[cfg(test)]
