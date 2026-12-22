@@ -248,10 +248,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<ResidentEntry>, DecodeError> {
 /// entries, or [`UpsertError::DuplicateCredential`] if another entry already holds
 /// `e.credential_id` (so `entries` is left unchanged and never violates the credential-id
 /// invariant `encode`/`decode` enforce).
-pub fn upsert(
-    entries: &mut Vec<ResidentEntry>,
-    e: ResidentEntry,
-) -> Result<(), UpsertError> {
+pub fn upsert(entries: &mut Vec<ResidentEntry>, e: ResidentEntry) -> Result<(), UpsertError> {
     if entries
         .iter()
         .any(|old| old.credential_id == e.credential_id && !old.same_user(&e.rp_id, &e.user_id))
@@ -586,7 +583,10 @@ mod tests {
         // Re-credentialing the same user with its own credential_id is fine.
         let re_enroll = entry("example.com", b"u1", b"c1", 42);
         assert_eq!(upsert(&mut entries, re_enroll.clone()), Ok(()));
-        assert_eq!(entries, vec![re_enroll, entry("example.org", b"u1", b"c2", 20)]);
+        assert_eq!(
+            entries,
+            vec![re_enroll, entry("example.org", b"u1", b"c2", 20)]
+        );
     }
 
     #[test]
