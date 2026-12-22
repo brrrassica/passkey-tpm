@@ -260,22 +260,27 @@ fn spawn_refresh(
 fn spawn_pin(
     system: Connection,
     action: PinAction,
+    cancel: CancellationToken,
     notes: std_mpsc::Sender<Note>,
     tx: mpsc::UnboundedSender<Command>,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        if let Some(message) = pin_flow(&system, action).await {
+        if let Some(message) = pin_flow(&system, action, &cancel).await {
             let _ = notes.send(Note {
                 message,
                 replace: false,
             });
         }
         let _ = tx.send(Command::PinDone);
-    });
+    })
 }
 
 /// The notification to show after a PIN action, `None` if the user cancelled.
-async fn pin_flow(system: &Connection, action: PinAction) -> Option<Message> {
+async fn pin_flow(
+    system: &Connection,
+    action: PinAction,
+    cancel: &CancellationToken,
+) -> Option<Message> {
     let change = action == PinAction::Change;
     let failed = |body: String| {
         Some((
@@ -288,7 +293,7 @@ async fn pin_flow(system: &Connection, action: PinAction) -> Option<Message> {
             body,
         ))
     };
-    let entry = match dialog::ask(change).await {
+    let entry = match dialog::ask(change, cancel).await {
         Ok(e) => e,
         Err(dialog::DialogError::Cancelled) => return None,
         Err(dialog::DialogError::NoHelper) => {
@@ -389,6 +394,8 @@ async fn main() -> ExitCode {
         );
     };
     let mut cancel: Option<CancellationToken> = None;
+    let mut pin_cancel: Option<CancellationToken> = None;
+    let mut pin_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut pin_busy = false;
     let mut tick = tokio::time::interval(REFRESH);
     loop {
@@ -422,10 +429,14 @@ async fn main() -> ExitCode {
                         continue;
                     }
                     pin_busy = true;
-                    spawn_pin(system, action, notes.clone(), tx.clone());
+                    let token = CancellationToken::new();
+                    pin_cancel = Some(token.clone());
+                    pin_task = Some(spawn_pin(system, action, token, notes.clone(), tx.clone()));
                 }
                 Some(Command::PinDone) => {
                     pin_busy = false;
+                    pin_cancel = None;
+                    pin_task = None;
                     refresh(true);
                 }
                 Some(Command::Quit) | None => break,
@@ -445,6 +456,14 @@ async fn main() -> ExitCode {
             }
         };
         let _ = tokio::time::timeout(QUIT_GRACE, done).await;
+    }
+
+    // Let a running PIN dialog kill its helper before exiting.
+    if let Some(token) = pin_cancel {
+        token.cancel();
+    }
+    if let Some(task) = pin_task {
+        let _ = tokio::time::timeout(QUIT_GRACE, task).await;
     }
     handle.shutdown().await;
     ExitCode::SUCCESS

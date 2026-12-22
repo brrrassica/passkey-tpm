@@ -4,6 +4,7 @@
 use std::process::Stdio;
 
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 /// Field separator for zenity's form output; a PIN can't contain it (see
@@ -37,14 +38,25 @@ fn on_path(program: &str) -> bool {
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
 
-async fn output(cmd: &mut Command) -> Result<Zeroizing<String>, DialogError> {
-    let out = cmd
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| DialogError::Failed(e.to_string()))?;
+async fn output(
+    cmd: &mut Command,
+    cancel: &CancellationToken,
+) -> Result<Zeroizing<String>, DialogError> {
+    let out = tokio::select! {
+        biased;
+        // The tray is quitting with the dialog up: dropping the future kills the helper
+        // (`kill_on_drop`), so no prompt is left on screen after the tray is gone.
+        () = cancel.cancelled() => return Err(DialogError::Cancelled),
+        out = cmd
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .output() =>
+        {
+            out.map_err(|e| DialogError::Failed(e.to_string()))?
+        }
+    };
     let stdout = Zeroizing::new(out.stdout);
     if !out.status.success() {
         return Err(DialogError::Cancelled);
@@ -75,10 +87,12 @@ fn fields(text: &str, n: usize) -> Result<Vec<Zeroizing<String>>, DialogError> {
 
 /// Asks for a new PIN (twice) and, if `change`, the current one first.
 ///
+/// `cancel` aborts the wait and kills the helper (the tray's quit path).
+///
 /// # Errors
 ///
 /// [`DialogError`] if the user cancels or no helper is available.
-pub async fn ask(change: bool) -> Result<PinEntry, DialogError> {
+pub async fn ask(change: bool, cancel: &CancellationToken) -> Result<PinEntry, DialogError> {
     let title = if change { "Change PIN" } else { "Set PIN" };
     let text = "PIN for passkeys on this computer (at least 4 characters)";
     if on_path("zenity") {
@@ -89,7 +103,7 @@ pub async fn ask(change: bool) -> Result<PinEntry, DialogError> {
             cmd.arg("--add-password=Current PIN");
         }
         cmd.args(["--add-password=New PIN", "--add-password=Confirm new PIN"]);
-        let out = output(&mut cmd).await?;
+        let out = output(&mut cmd, cancel).await?;
         let mut f = fields(&out, if change { 3 } else { 2 })?.into_iter();
         let current = if change { f.next() } else { None };
         let (Some(new), Some(confirm)) = (f.next(), f.next()) else {
@@ -108,12 +122,12 @@ pub async fn ask(change: bool) -> Result<PinEntry, DialogError> {
             cmd
         };
         let current = if change {
-            output(&mut ask_one("Current PIN")).await?
+            output(&mut ask_one("Current PIN"), cancel).await?
         } else {
             Zeroizing::default()
         };
-        let new = output(&mut ask_one(text)).await?;
-        let confirm = output(&mut ask_one("Confirm new PIN")).await?;
+        let new = output(&mut ask_one(text), cancel).await?;
+        let confirm = output(&mut ask_one("Confirm new PIN"), cancel).await?;
         return Ok(PinEntry {
             current,
             new,
