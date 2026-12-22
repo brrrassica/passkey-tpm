@@ -324,7 +324,12 @@ impl<T: TpmOps> Authenticator<T> {
                 created: now_unix(),
                 key: ResidentKey::Stored(blobs),
             };
-            resident::upsert(&mut entries, entry).map_err(|_| status::KEY_STORE_FULL)?;
+            resident::upsert(&mut entries, entry).map_err(|e| match e {
+                resident::UpsertError::StoreFull => status::KEY_STORE_FULL,
+                // The ID is TPM-sealed randomness, so this is defence in depth: refuse
+                // the credential rather than store a state the store can't serialise.
+                resident::UpsertError::DuplicateCredential => status::OTHER,
+            })?;
             self.tpm
                 .store_resident_entries(uid, &entries)
                 .map_err(map_tpm_error)?;
