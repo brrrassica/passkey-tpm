@@ -293,7 +293,10 @@ impl<T: TpmOps> Authenticator<T> {
                 credential_id: id.clone(),
                 created: now_unix(),
             };
-            resident::upsert(&mut entries, entry).map_err(|_| status::KEY_STORE_FULL)?;
+            resident::upsert(&mut entries, entry).map_err(|err| match err {
+                resident::UpsertError::StoreFull => status::KEY_STORE_FULL,
+                resident::UpsertError::DuplicateCredential => status::CREDENTIAL_EXCLUDED,
+            })?;
             self.tpm
                 .store_resident_entries(uid, &entries)
                 .map_err(map_tpm_error)?;

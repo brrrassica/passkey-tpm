@@ -104,9 +104,16 @@ pub enum EncodeError {
     DuplicateCredential,
 }
 
-/// The store already holds [`MAX_ENTRIES`] credentials (`CTAP2_ERR_KEY_STORE_FULL`).
+/// The store already holds [`MAX_ENTRIES`] credentials (`CTAP2_ERR_KEY_STORE_FULL`), or
+/// the new entry's `credential_id` is already held by another entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StoreFull;
+pub enum UpsertError {
+    /// The store already holds [`MAX_ENTRIES`] credentials (`CTAP2_ERR_KEY_STORE_FULL`).
+    StoreFull,
+    /// Another entry already holds this `credential_id` (`encode`/`decode` invariant);
+    /// `entries` is left unchanged.
+    DuplicateCredential,
+}
 
 enum Duplicate {
     User,
@@ -237,8 +244,17 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<ResidentEntry>, DecodeError> {
 /// (CTAP 2.1 §6.1.2).
 ///
 /// # Errors
-/// [`StoreFull`] if `e` is new and the store already holds [`MAX_ENTRIES`] entries.
-pub fn upsert(entries: &mut Vec<ResidentEntry>, e: ResidentEntry) -> Result<(), StoreFull> {
+/// [`UpsertError::StoreFull`] if `e` is new and the store already holds [`MAX_ENTRIES`]
+/// entries, or [`UpsertError::DuplicateCredential`] if another entry already holds
+/// `e.credential_id` (so `entries` is left unchanged and never violates the credential-id
+/// invariant `encode`/`decode` enforce).
+pub fn upsert(entries: &mut Vec<ResidentEntry>, e: ResidentEntry) -> Result<(), UpsertError> {
+    if entries
+        .iter()
+        .any(|old| old.credential_id == e.credential_id && !old.same_user(&e.rp_id, &e.user_id))
+    {
+        return Err(UpsertError::DuplicateCredential);
+    }
     if let Some(slot) = entries
         .iter_mut()
         .find(|old| old.same_user(&e.rp_id, &e.user_id))
@@ -247,7 +263,7 @@ pub fn upsert(entries: &mut Vec<ResidentEntry>, e: ResidentEntry) -> Result<(), 
         return Ok(());
     }
     if entries.len() >= MAX_ENTRIES {
-        return Err(StoreFull);
+        return Err(UpsertError::StoreFull);
     }
     entries.push(e);
     Ok(())
@@ -537,12 +553,40 @@ mod tests {
             .collect();
         assert_eq!(
             upsert(&mut full, entry("rp", b"new", b"new", 0)),
-            Err(StoreFull)
+            Err(UpsertError::StoreFull)
         );
         assert_eq!(full.len(), MAX_ENTRIES);
         // Replacing still works when full.
         assert_eq!(upsert(&mut full, entry("rp", &[3], b"new", 5)), Ok(()));
         assert_eq!(full[3].created, 5);
+    }
+
+    #[test]
+    fn upsert_rejects_duplicate_credential_id() {
+        // Replacing a user's entry with a credential_id another entry already holds.
+        let mut entries = sample();
+        let collision = entry("example.com", b"u1", b"c2", 99);
+        assert_eq!(
+            upsert(&mut entries, collision),
+            Err(UpsertError::DuplicateCredential)
+        );
+        assert_eq!(entries, sample());
+
+        // Same when adding a new entry.
+        let mut entries = sample();
+        assert_eq!(
+            upsert(&mut entries, entry("example.net", b"u2", b"c1", 30)),
+            Err(UpsertError::DuplicateCredential)
+        );
+        assert_eq!(entries, sample());
+
+        // Re-credentialing the same user with its own credential_id is fine.
+        let re_enroll = entry("example.com", b"u1", b"c1", 42);
+        assert_eq!(upsert(&mut entries, re_enroll.clone()), Ok(()));
+        assert_eq!(
+            entries,
+            vec![re_enroll, entry("example.org", b"u1", b"c2", 20)]
+        );
     }
 
     #[test]

@@ -247,14 +247,16 @@ impl Snapshot {
         }
     }
 
-    /// The finger "Enroll new fingerprint" would enroll: `None` without a reader (no enroll
-    /// item), `Some(None)` when every finger is enrolled.
+    /// The finger "Enroll new fingerprint" would enroll: `None` without a reader, or with a
+    /// reader whose enrolled list is unknown (no enroll item), `Some(None)` when every
+    /// finger is enrolled.
     #[must_use]
     pub fn enroll_target(&self) -> Option<Option<&'static str>> {
         match &self.reader {
-            Reader::Present { enrolled, .. } => {
-                Some(next_finger(enrolled.as_deref().unwrap_or_default()))
-            }
+            Reader::Present {
+                enrolled: Some(fingers),
+                ..
+            } => Some(next_finger(fingers)),
             _ => None,
         }
     }
@@ -548,6 +550,11 @@ mod tests {
             enrolled: Some(FINGER_ORDER.iter().map(|s| (*s).to_owned()).collect()),
         };
         assert_eq!(s.enroll_target(), Some(None));
+        s.reader = Reader::Present {
+            name: "r".to_owned(),
+            enrolled: None,
+        };
+        assert_eq!(s.enroll_target(), None);
     }
 
     #[test]
