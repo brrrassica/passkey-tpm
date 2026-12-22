@@ -35,7 +35,12 @@ jobs:
           fetch-depth: 0 # git-cliff and GoReleaser need the full history and tags
           persist-credentials: false
       - name: Install TPM libraries
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libtss2-dev pkg-config swtpm
+        # Self-hosted runners may have the packages already and no passwordless sudo;
+        # hosted runners (or fresh runners) install them.
+        run: |
+          if ! command -v swtpm >/dev/null || ! pkg-config --exists tss2-esys; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends libtss2-dev pkg-config swtpm
+          fi
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: v3.1.3

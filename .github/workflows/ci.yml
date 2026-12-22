@@ -49,5 +49,10 @@ jobs:
           restore-keys: ${{ matrix.step }}-${{ runner.os }}-
       - name: Install TPM libraries and swtpm
         if: matrix.step == 'clippy' || matrix.step == 'test' || matrix.step == 'release'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libtss2-dev pkg-config swtpm
+        # Self-hosted runners may have the packages already and no passwordless sudo;
+        # hosted runners (or fresh runners) install them.
+        run: |
+          if ! command -v swtpm >/dev/null || ! pkg-config --exists tss2-esys; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends libtss2-dev pkg-config swtpm
+          fi
       - run: cargo xtask ${{ matrix.step }} ${{ matrix.args }}
