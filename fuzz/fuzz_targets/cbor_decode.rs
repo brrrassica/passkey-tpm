@@ -17,6 +17,22 @@ fuzz_target!(|data: &[u8]| {
             Err(e) => assert_eq!(decode(data).err(), Some(e)),
         }
     }
+    // Mirror of `map_value_raw`'s canonicalization: even when the input is non-canonical,
+    // every map entry must be found via its canonical (re-encoded) key.
+    if let Ok(value) = decode(data) {
+        if let Value::Map(entries) = value {
+            for (k, v) in &entries {
+                // The raw span is returned as received, so compare decoded values rather
+                // than bytes.
+                match map_value_raw(data, k) {
+                    Ok(Some(raw)) => {
+                        assert_eq!(decode(raw).as_ref(), Ok(v), "wrong value for key {k:?}")
+                    }
+                    found => panic!("entry for key {k:?} not found: {found:?}"),
+                }
+            }
+        }
+    }
     if let Ok(value) = decode(data) {
         let canonical = encode(&value);
         let again = decode(&canonical);
