@@ -122,7 +122,14 @@ pub fn map_value_raw<'a>(input: &'a [u8], key: &Value) -> Result<Option<&'a [u8]
     for _ in 0..count {
         let k = skip_item(&mut r)?;
         let v = skip_item(&mut r)?;
-        if k == key.as_slice() {
+        // Container keys may be stored non-canonically (`decode` accepts any map key order), so
+        // compare their canonical encoding. Scalar keys are canonical as received (`scan`
+        // enforces shortest heads and strings have no internal ordering).
+        let found = match k.first().map(|b| b >> 5) {
+            Some(4 | 5) => encode(&decode(k)?) == key,
+            _ => k == key.as_slice(),
+        };
+        if found {
             return Ok(Some(v));
         }
     }
@@ -1317,6 +1324,25 @@ mod tests {
             }
             other => other,
         }
+    }
+
+    #[test]
+    fn map_value_raw_finds_non_canonical_container_key() {
+        // { {1: 2, 3: 4}: 0 } with the inner map out of canonical order: `decode` accepts
+        // it, so the raw key bytes differ from the canonical key `map_value_raw` looks up.
+        let input = hex("a1 a2 0102 0304 00");
+        assert!(decode(&input).is_ok());
+        let key = Value::Map(vec![
+            (Value::Uint(1), Value::Uint(2)),
+            (Value::Uint(3), Value::Uint(4)),
+        ]);
+        assert_eq!(map_value_raw(&input, &key), Ok(Some(&hex("00")[..])));
+        // Same map key in canonical order, as produced by `encode`.
+        assert_eq!(
+            map_value_raw(&encode(&decode(&input).unwrap()), &key),
+            Ok(Some(&hex("00")[..]))
+        );
+        assert_eq!(map_value_raw(&input, &Value::Map(vec![])), Ok(None));
     }
 
     #[test]
